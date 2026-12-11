@@ -531,54 +531,63 @@ Page {
         height: Math.min(page.height - 80, 600)
         title: "运行日志"
         standardButtons: Dialog.Close
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 8
-            RowLayout {
-                Layout.fillWidth: true
-                Label { text: "写入日志文件"; color: uiPalette.text; font.pixelSize: 13 }
-                Switch {
-                    checked: logger.fileEnabled
-                    onToggled: logger.fileEnabled = checked
-                }
-                Item { Layout.fillWidth: true }
-                Button { text: "刷新"; onClicked: logDialog.reload() }
-                Button { text: "清空"; onClicked: { logger.clear(); logDialog.reload() } }
-            }
-            Label {
-                text: logger.logFilePath
-                color: uiPalette.subText
-                font.pixelSize: 10
-                elide: Text.ElideMiddle
-                Layout.fillWidth: true
-            }
-            ScrollView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                TextArea {
-                    text: logDialog.logText
-                    readOnly: true
-                    selectByMouse: true
-                    wrapMode: TextArea.Wrap
-                    color: uiPalette.text
-                    font.pixelSize: 11
-                    background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Button {
-                    text: "经 API 下载日志"
-                    enabled: openApi.running
-                    onClicked: platform.openExternal(openApi.url + "/logs/download")
+        // 显式给一个普通 Item 当内容容器：默认内容项按内容隐式高度排布，日志很长时
+        // 会把按钮挤出弹窗；这里让内容严格填满可用区域，多余部分在内部滚动。
+        contentItem: Item {
+            clip: true
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 8
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "写入文件"; color: uiPalette.text; font.pixelSize: 13 }
+                    Switch {
+                        checked: logger.fileEnabled
+                        onToggled: logger.fileEnabled = checked
+                    }
+                    Item { Layout.fillWidth: true }
                 }
                 Label {
-                    text: openApi.running ? openApi.url + "/logs/download" : "需先开启开放 API"
+                    text: logger.logFilePath
                     color: uiPalette.subText
                     font.pixelSize: 10
                     elide: Text.ElideMiddle
                     Layout.fillWidth: true
+                }
+                Flickable {
+                    id: logFlick
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: width
+                    contentHeight: logArea.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar { }
+                    // TextArea.flickable 会跟随可视宽度换行：日志里的长 URL 不会把
+                    // 内容宽度撑到弹窗之外（竖屏小屏上尤其明显）
+                    TextArea.flickable: TextArea {
+                        id: logArea
+                        text: logDialog.logText
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextArea.Wrap
+                        color: uiPalette.text
+                        font.pixelSize: 11
+                        background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Button { text: "刷新"; onClicked: logDialog.reload() }
+                    Button { text: "清空"; onClicked: { logger.clear(); logDialog.reload() } }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        // 文案要短：竖屏窄弹窗里「经 API 下载日志」会把按钮顶出右边界
+                        text: "下载日志"
+                        enabled: openApi.running
+                        onClicked: platform.openExternal(openApi.url + "/logs/download")
+                    }
                 }
             }
         }
@@ -593,67 +602,77 @@ Page {
         height: Math.min(page.height - 120, 420)
         title: "在线升级"
         standardButtons: Dialog.Close
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 10
-            RowLayout {
-                Layout.fillWidth: true
-                Label { text: "当前版本 v" + updates.currentVersion; color: uiPalette.text; font.pixelSize: 13 }
-                Item { Layout.fillWidth: true }
+        contentItem: Item {
+            clip: true
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 10
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "当前版本 v" + updates.currentVersion; color: uiPalette.text; font.pixelSize: 13 }
+                    Item { Layout.fillWidth: true }
+                    Label {
+                        text: updates.hasUpdate ? "最新 v" + updates.latestVersion : ""
+                        color: uiPalette.primary
+                        font.pixelSize: 13
+                        visible: updates.hasUpdate
+                    }
+                }
                 Label {
-                    text: updates.hasUpdate ? "最新 v" + updates.latestVersion : ""
-                    color: uiPalette.primary
-                    font.pixelSize: 13
-                    visible: updates.hasUpdate
+                    text: updates.statusText
+                    color: uiPalette.subText
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
                 }
-            }
-            Label {
-                text: updates.statusText
-                color: uiPalette.subText
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-            ProgressBar {
-                Layout.fillWidth: true
-                visible: updates.downloading
-                value: updates.progress
-            }
-            Label {
-                text: updates.releaseNotes
-                color: uiPalette.subText
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-                visible: updates.hasUpdate && updates.releaseNotes !== ""
-                maximumLineCount: 6
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Button {
-                    text: "检查更新"
-                    enabled: !updates.checking && !updates.downloading
-                    onClicked: updates.check(false)
+                ProgressBar {
+                    Layout.fillWidth: true
+                    visible: updates.downloading
+                    value: updates.progress
                 }
-                Button {
-                    text: updates.downloading ? "下载中…" : "下载"
-                    visible: updates.hasUpdate && !updates.installReady
-                    enabled: !updates.downloading && !updates.checking
-                    onClicked: updates.download()
+                // 更新说明可能很长：放进限高可滚动的区域，避免把下面的按钮挤出弹窗
+                ScrollView {
+                    id: notesScroll
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: visible ? Math.min(notesLabel.implicitHeight, 150) : 0
+                    visible: updates.hasUpdate && updates.releaseNotes !== ""
+                    clip: true
+                    Label {
+                        id: notesLabel
+                        text: updates.releaseNotes
+                        width: notesScroll.availableWidth
+                        color: uiPalette.subText
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
                 }
-                Button {
-                    text: "立即安装"
-                    visible: updates.installReady
-                    highlighted: true
-                    onClicked: updates.install()
-                }
-                Item { Layout.fillWidth: true }
-                Button {
-                    text: "忽略此版本"
-                    visible: updates.hasUpdate
-                    flat: true
-                    onClicked: updates.ignoreThisVersion()
+                Item { Layout.fillHeight: true }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Button {
+                        text: "检查更新"
+                        enabled: !updates.checking && !updates.downloading
+                        onClicked: updates.check(false)
+                    }
+                    Button {
+                        text: updates.downloading ? "下载中…" : "下载"
+                        visible: updates.hasUpdate && !updates.installReady
+                        enabled: !updates.downloading && !updates.checking
+                        onClicked: updates.download()
+                    }
+                    Button {
+                        text: "立即安装"
+                        visible: updates.installReady
+                        highlighted: true
+                        onClicked: updates.install()
+                    }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        text: "忽略此版本"
+                        visible: updates.hasUpdate
+                        flat: true
+                        onClicked: updates.ignoreThisVersion()
+                    }
                 }
             }
         }
