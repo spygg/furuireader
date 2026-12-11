@@ -154,13 +154,14 @@ jobs:
           echo "$QTDIR/bin" >> "$GITHUB_PATH"
 
       # Qt 6.11 的 libQt6Multimedia 在 Linux 上链了 PulseAudio 与 ALSA；xcb 平台插件
-      # 还需要这些 xcb 运行库，否则链接期/打包期报 undefined reference 或 ERROR 退出。
+      # 还需要这些 xcb 运行库。Qt6TextToSpeech 的 Linux 后端链 libspeechd.so.2，
+      # 缺它 linuxdeploy 会直接 "Could not find dependency" 失败。
       - name: Install Linux runtime deps
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgl1-mesa-dev libxkbcommon-x11-0 libxcb-xinerama0 libxcb-cursor0 \
-            libpulse-dev libasound2-dev \
+            libpulse-dev libasound2-dev libspeechd2 \
             libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
             libxcb-shape0 libxcb-xkb1 libxcb-xfixes0 libxcb-sync1 libxcb-shm0 \
             desktop-file-utils patchelf file wget

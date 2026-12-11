@@ -1,9 +1,11 @@
 #pragma once
 // 福瑞阅读 - 在线升级
-// 检查 GitHub 最新 Release，比较版本号；Android 下载 APK 后经 FileProvider 拉起安装器，
-// 桌面端下载后打开所在目录。参考福瑞音乐的 UpdateChecker（简化：不做多镜像/签名校验）。
+// 检查 GitHub 最新 Release，比较版本号；下载前先并行测速多条线路（GitHub 原链 +
+// 公开反代前缀），选最快可用的一条下载，失败时按耗时依次回退。
+// Android 下载 APK 后经 FileProvider 拉起安装器，桌面端下载后打开所在目录。
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -48,6 +50,8 @@ signals:
 private:
     void setStatus(const QString &text);
     void finishCheckFromJson(const QByteArray &data);
+    // 测速选线后的真正下载（线路失败时按队列顺序回退）
+    void startDownload(const QString &url, quint64 gen);
     void onDownloadReadyRead();
     void onDownloadFinished();
 
@@ -55,6 +59,12 @@ private:
     QNetworkReply *m_checkReply = nullptr;
     QNetworkReply *m_downloadReply = nullptr;
     QFile *m_file = nullptr;
+
+    // 测速后按耗时排序的可用线路 + 当前线路下标（下载失败依次回退）
+    QStringList m_downloadQueue;
+    int m_downloadIndex = 0;
+    // 新一轮下载时递增：作废旧探测/旧下载的迟到回调，避免旧请求抢答或写同一个文件
+    quint64 m_downloadGen = 0;
 
     bool m_checking = false;
     bool m_downloading = false;

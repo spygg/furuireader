@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -17,6 +18,9 @@
 #include <QNetworkRequest>
 #include <QUrl>
 
+#include <algorithm>
+#include <memory>
+
 #if defined(Q_OS_ANDROID)
 #include <QJniEnvironment>
 #include <QJniObject>
@@ -25,6 +29,65 @@
 namespace {
 const QString kReleaseApi =
     QStringLiteral("https://api.github.com/repos/spygg/furuireader/releases/latest");
+
+// GitHub Releases 在国内经常慢/超时/打不开。这里维护一组公开反代前缀，下载前先用
+// Range 取 2KB 探测，挑最快且返回真安装包的一条；约定用法是「前缀 + 完整原链」。
+// 探测在运行时做，某条失效不影响其它条，也不写死顺序。
+QStringList githubProxyPrefixes()
+{
+    return {
+        QStringLiteral("https://gh-proxy.com/"),
+        QStringLiteral("https://gh-proxy.org/"),
+        QStringLiteral("https://ghproxy.net/"),
+        QStringLiteral("https://ghfast.top/"),
+        QStringLiteral("https://githubproxy.cc/"),
+        QStringLiteral("https://gh.llkk.cc/"),
+        QStringLiteral("https://mirror.ghproxy.com/"),
+        QStringLiteral("https://github.moeyy.xyz/"),
+        QStringLiteral("https://ghp.ci/"),
+    };
+}
+
+// 下载候选线路：GitHub 原链放首位兜底，再追加各加速前缀拼出的地址
+QStringList downloadCandidates(const QString &original)
+{
+    QStringList urls{original};
+    if (original.startsWith(QStringLiteral("https://github.com/"))) {
+        for (const QString &prefix : githubProxyPrefixes()) {
+            const QString mirrored = prefix + original;
+            if (!urls.contains(mirrored))
+                urls << mirrored;
+        }
+    }
+    return urls;
+}
+
+// 探测回来的文件头是不是真的安装包：zip/APK 是 "PK"，AppImage 是 ELF。
+// 代理返回 HTML 错误页（<!DOCTYPE…）会被这里挡掉，避免把错误页当更新包。
+bool looksLikePackage(const QByteArray &head)
+{
+    if (head.size() >= 2 && head.at(0) == 'P' && head.at(1) == 'K')
+        return true;
+    if (head.size() >= 4 && static_cast<unsigned char>(head.at(0)) == 0x7f
+        && head.at(1) == 'E' && head.at(2) == 'L' && head.at(3) == 'F')
+        return true;
+    return false;
+}
+
+// 一轮并行测速的共享状态：pending 归零时按耗时排序出结论
+struct ProbeState {
+    int pending = 0;
+    struct Candidate {
+        QString url;
+        bool valid = false;
+        qint64 elapsedMs = 0;
+    };
+    QList<Candidate> results;
+};
+
+// 只是取 2KB 文件头，6s 还没回包的线路对整包下载也没有意义
+constexpr int kProbeTimeoutMs = 6000;
+constexpr int kProbeBytes = 2048;
 }
 
 int compareVersions(const QString &a, const QString &b)
@@ -173,10 +236,107 @@ void UpdateChecker::finishCheckFromJson(const QByteArray &data)
     qInfo() << "发现新版本" << m_latestVersion << m_assetName;
 }
 
+// 第一步：并行测速所有候选线路（Range 取 2KB 文件头，校验魔数 + 计时）；
+// 第二步：按耗时排序后从最快的开始下载，失败则顺着队列逐条回退。
 void UpdateChecker::download()
 {
     if (!m_hasUpdate || m_assetUrl.isEmpty() || m_downloading)
         return;
+    ++m_downloadGen;
+    m_downloading = true;
+    m_downloadQueue.clear();
+    m_downloadIndex = 0;
+    m_progress = 0;
+    m_received = 0;
+    m_total = 0;
+    m_downloadedPath.clear();
+
+    const QStringList candidates = downloadCandidates(m_assetUrl);
+    m_statusText = candidates.size() > 1
+        ? QStringLiteral("正在测速 %1 条下载线路…").arg(candidates.size())
+        : QStringLiteral("开始下载 %1").arg(m_assetName);
+    emit stateChanged();
+    qInfo() << "更新下载测速:" << candidates.size() << "条线路";
+
+    auto state = std::make_shared<ProbeState>();
+    state->pending = candidates.size();
+    const quint64 gen = m_downloadGen;
+    for (const QString &url : candidates) {
+        auto timer = std::make_shared<QElapsedTimer>();
+        timer->start();
+        auto head = std::make_shared<QByteArray>();
+        QNetworkRequest req{QUrl(url)};
+        req.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("FuruiReader/%1").arg(currentVersion()));
+        req.setRawHeader("Range", "bytes=0-2047");
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setTransferTimeout(kProbeTimeoutMs);
+        QNetworkReply *reply = m_net->get(req);
+        // 只留文件头：代理忽略 Range 时也不至于把整包拖下来
+        connect(reply, &QNetworkReply::readyRead, this, [reply, head]() {
+            if (head->size() < kProbeBytes)
+                head->append(reply->read(kProbeBytes - head->size()));
+            if (head->size() >= kProbeBytes)
+                reply->abort();
+        });
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, url, timer, head, state, gen, candidates]() {
+            const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QNetworkReply::NetworkError err = reply->error();
+            // 取满 2KB 后我们会主动 abort，这不算线路失败
+            const bool networkOk = err == QNetworkReply::NoError
+                                   || err == QNetworkReply::OperationCanceledError
+                                   || err == QNetworkReply::RemoteHostClosedError;
+            const bool valid = networkOk && (code == 200 || code == 206)
+                               && looksLikePackage(*head);
+            reply->deleteLater();
+            if (gen != m_downloadGen)
+                return; // 已被新一轮下载作废
+            ProbeState::Candidate c;
+            c.url = url;
+            c.valid = valid;
+            c.elapsedMs = timer->elapsed();
+            state->results.append(c);
+            qInfo() << "更新线路探测:" << url << (valid ? "可用" : "不可用")
+                    << "status=" << code << c.elapsedMs << "ms";
+            if (--state->pending > 0)
+                return;
+
+            QList<QPair<qint64, QString>> ranked;
+            for (const ProbeState::Candidate &x : state->results) {
+                if (x.valid)
+                    ranked.append(qMakePair(x.elapsedMs, x.url));
+            }
+            std::sort(ranked.begin(), ranked.end(),
+                      [](const QPair<qint64, QString> &a, const QPair<qint64, QString> &b) {
+                          return a.first < b.first;
+                      });
+            for (const QPair<qint64, QString> &x : ranked) {
+                if (!m_downloadQueue.contains(x.second))
+                    m_downloadQueue << x.second;
+            }
+            // 全部探测失败（或全超时）：退回 GitHub 原链硬试一次
+            if (m_downloadQueue.isEmpty())
+                m_downloadQueue << candidates.first();
+            qInfo() << "更新下载线路顺序:" << m_downloadQueue;
+            m_downloadIndex = 0;
+            startDownload(m_downloadQueue.first(), gen);
+        });
+    }
+}
+
+void UpdateChecker::startDownload(const QString &urlString, quint64 gen)
+{
+    if (gen != m_downloadGen)
+        return;
+    const QUrl url(urlString);
+    if (!url.isValid() || url.scheme() != QLatin1String("https")) {
+        m_downloading = false;
+        m_progress = 0;
+        setStatus(QStringLiteral("未找到可用的下载线路"));
+        return;
+    }
     const QString dir = Settings::dataDir() + QStringLiteral("/updates");
     QDir().mkpath(dir);
     const QString path = dir + QLatin1Char('/') + m_assetName;
@@ -184,19 +344,26 @@ void UpdateChecker::download()
 
     m_file = new QFile(path, this);
     if (!m_file->open(QIODevice::WriteOnly)) {
-        setStatus(QStringLiteral("无法创建更新文件：%1").arg(path));
+        qWarning() << "无法创建更新文件:" << path;
         delete m_file;
         m_file = nullptr;
+        m_downloading = false;
+        m_progress = 0;
+        setStatus(QStringLiteral("无法创建更新文件：%1").arg(path));
         return;
     }
-    m_downloading = true;
-    m_progress = 0;
     m_received = 0;
     m_total = 0;
-    m_statusText = QStringLiteral("开始下载 %1").arg(m_assetName);
+    m_statusText = m_downloadQueue.size() > 1
+        ? QStringLiteral("线路 %1/%2 下载中 · %3")
+              .arg(m_downloadIndex + 1)
+              .arg(m_downloadQueue.size())
+              .arg(m_assetName)
+        : QStringLiteral("正在下载 %1").arg(m_assetName);
     emit stateChanged();
+    qInfo() << "更新下载:" << urlString;
 
-    QNetworkRequest req{QUrl(m_assetUrl)};
+    QNetworkRequest req{url};
     req.setHeader(QNetworkRequest::UserAgentHeader,
                   QStringLiteral("FuruiReader/%1").arg(currentVersion()));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
@@ -225,8 +392,8 @@ void UpdateChecker::onDownloadFinished()
 {
     QNetworkReply *reply = m_downloadReply;
     m_downloadReply = nullptr;
-    m_downloading = false;
     const QNetworkReply::NetworkError err = reply->error();
+    const QUrl url = reply->url();
     const QString path = m_file ? m_file->fileName() : QString();
     if (m_file) {
         m_file->close();
@@ -235,10 +402,22 @@ void UpdateChecker::onDownloadFinished()
     }
     reply->deleteLater();
     if (err != QNetworkReply::NoError || path.isEmpty() || !QFileInfo(path).size()) {
-        qWarning() << "更新下载失败:" << err;
+        qWarning() << "更新线路下载失败:" << err << url;
+        if (!path.isEmpty())
+            QFile::remove(path);
+        // 顺着测速排好的队列回退到下一条线路
+        if (m_downloadIndex + 1 < m_downloadQueue.size()) {
+            ++m_downloadIndex;
+            m_progress = 0;
+            startDownload(m_downloadQueue.at(m_downloadIndex), m_downloadGen);
+            return;
+        }
+        m_downloading = false;
+        m_progress = 0;
         setStatus(QStringLiteral("下载失败，请检查网络后重试"));
         return;
     }
+    m_downloading = false;
     m_downloadedPath = path;
     m_progress = 1;
     m_statusText = QStringLiteral("下载完成，点击安装");

@@ -15,7 +15,8 @@
 - **开放 API**：本机/局域网 HTTP + JSON 服务，可读取当前阅读状态、书架、目录、章节正文，
   查看与下载运行日志（`/status` `/shelf` `/chapters` `/content` `/read` `/logs` `/logs/download` `/api`）
 - **日志**：统一接管 Qt 日志（内存 2000 行 + 可选落盘 `logs/furui.log` 8MB 滚动），设置页可查看/清空，也可经 API 下载
-- **在线升级**：检查 GitHub Release → 比较版本号 → 下载更新包 → Android 经 FileProvider 拉起系统安装器
+- **在线升级**：检查 GitHub Release → 比较版本号 → 下载前并行测速多条线路（GitHub 原链 +
+  公开反代）选最快可用的一条，失败按耗时依次回退 → Android 经 FileProvider 拉起系统安装器
 - **其他**：全文搜索、书签、阅读统计、导出 TXT、简繁转换
 
 ## 构建
