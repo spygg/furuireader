@@ -1,0 +1,2070 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Controls.Material 2.15
+import QtQuick.Layouts 1.15
+import QtQuick.Window 2.15
+import QtQuick.Dialogs
+
+// 阅读页 —— 完全对照 legado ReadBookActivity + ReadStyleDialog + ReadAloudDialog：
+//   · 分页排版（C++ Paginator，覆盖/滑动/仿真/滚动/无动画五种翻页）
+//   · 九宫格点击区域（与原版默认一致，可在"设置"里调整）
+//   · 主菜单：顶部（返回/书名/换源/⋮）+ 底部（4 圆钮/页面进度/目录/朗读/界面/设置）
+//   · 界面面板：字重 | 字体 | 缩进 | 边距 | 信息 tabs；字号/字距/行距/段距滑条；
+//     翻页动画；主题预设圆块；亮度（跟随系统开关）
+//   · 朗读面板：上一段/播放暂停/下一段、语速、定时、停止
+//   · 自动翻页（滚动速度可调）、全文搜索、书签
+Page {
+    id: page
+    property var nav: null
+    readonly property string pageName: "reader"
+    // 正文起始 y：无页眉时用顶部边距（默认 0），有页眉时给页眉留出高度
+    readonly property real bodyTop: rc.showHeaderLine ? Math.max(rc.paddingT, 18) : rc.paddingT
+    title: app.currentBookName
+    background: Rectangle {
+        color: rc.bgColor
+        // 自定义背景图（夜间模式不显示，保持纯色深底）
+        Image {
+            visible: rc.bgImage !== "" && !rc.nightMode
+            anchors.fill: parent
+            source: rc.bgImage === "" ? "" : "file:///" + rc.bgImage.replace(/\\/g, "/")
+            fillMode: Image.PreserveAspectCrop
+        }
+    }
+
+    // 阅读配置（ReadConfig: 排版/主题/点击区域）
+    readonly property var rc: app.readConfig
+
+    // 菜单/面板配色：跟随阅读主题（legado 的菜单直接用当前阅读底色与文字色），
+    // 否则绿色的纸张背景上会突然弹出一块白色系统面板，观感割裂。
+    readonly property color menuBg: rc.bgColor
+    readonly property color menuFg: rc.textColor
+    readonly property color menuFgSub: Qt.rgba(rc.textColor.r, rc.textColor.g, rc.textColor.b, 0.62)
+    readonly property color menuChip: Qt.rgba(rc.textColor.r, rc.textColor.g, rc.textColor.b, 0.10)
+
+    property bool menuVisible: false
+    property int menuSheet: 0          // 0 无 1 界面 2 朗读 3 设置
+    property var pages: []             // 分页结果（数组 of 行数组）
+    property int pageIndex: 0
+    readonly property int pageCount: pages.length
+    property bool autoReading: false
+    property bool searchOpen: false
+    property bool guideVisible: false      // 首次进入阅读的九宫格点击引导
+    onSearchOpenChanged: if (searchOpen) searchPopup.open()
+
+    // 翻页动画状态机
+    property bool flipping: false
+    property int flipFrom: -1
+    property int flipTo: -1
+    property bool flipForward: true
+    property real flipProgress: 0
+
+    // 滚动模式
+    property bool scrollMode: rc.pageAnim === "scroll"
+
+    // 拖拽
+    property real dragStartX: 0
+    property real dragDelta: 0
+    property bool dragging: false
+
+    onMenuSheetChanged: if (menuSheet !== 0) menuVisible = true
+
+    // 顶部系统状态栏：保留显示并跟随阅读主题底色（参考福瑞音乐的状态栏处理）。
+    // Android 侧据此同步状态栏颜色与图标明暗；桌面为 no-op。
+    function syncStatusBar() {
+        platform.setStatusBarColor(rc.bgColor)
+    }
+
+    Component.onCompleted: {
+        app.beginReading()
+        repaginateTimer.restart()
+        forceActiveFocus()
+        // 首次进入阅读：分页完成后再展示点击区域引导（对齐 legado 首次提示）
+        if (!rc.guideShown)
+            guideTimer.restart()
+        platform.setImmersive(rc.fullScreen)
+        syncStatusBar()
+        if (nav && nav.setWindowFullScreen)
+            nav.setWindowFullScreen(rc.fullScreen)
+    }
+    Component.onDestruction: {
+        app.endReading()
+        platform.setImmersive(false)
+        // 离开阅读页恢复应用默认状态栏（移动端顶栏主色）。
+        platform.setStatusBarColor(uiPalette.primary)
+        if (nav && nav.setWindowFullScreen)
+            nav.setWindowFullScreen(false)
+    }
+    onVisibleChanged: {
+        if (visible) {
+            forceActiveFocus()
+            if (nav && nav.setWindowFullScreen)
+                nav.setWindowFullScreen(rc.fullScreen)
+        } else if (nav && nav.setWindowFullScreen) {
+            nav.setWindowFullScreen(false)
+        }
+        platform.setImmersive(visible && rc.fullScreen)
+        if (visible)
+            syncStatusBar()
+        else
+            platform.setStatusBarColor(uiPalette.primary)
+    }
+    Timer { id: guideTimer; interval: 650; onTriggered: if (!rc.guideShown) page.showGuide() }
+
+    // 音量键翻页（对应 legado volumeKeyPage，设置里可关；方向键翻页由下方 Keys.onPressed 统一处理）
+    Keys.onVolumeUpPressed: {
+        if (rc.volumeKeyPage && menuSheet === 0 && !menuVisible) { page.turnPrev(); event.accepted = true }
+    }
+    Keys.onVolumeDownPressed: {
+        if (rc.volumeKeyPage && menuSheet === 0 && !menuVisible) { page.turnNext(); event.accepted = true }
+    }
+
+    function repaginate() {
+        if (pageArea.width <= 0 || pageArea.height <= 0)
+            return
+        pages = app.paginate(pageArea.width, pageArea.height)
+        if (pageIndex >= pages.length)
+            pageIndex = Math.max(0, pages.length - 1)
+        updateProgress()
+    }
+
+    property int lastProgressSent: -1
+    function updateProgress() {
+        if (pageCount <= 0)
+            return
+        const p = Math.round(pageIndex * 100 / Math.max(1, pageCount - 1))
+        if (p !== lastProgressSent) {
+            lastProgressSent = p
+            app.setProgress(p)
+        }
+    }
+
+    function lineItems(list) { return list }
+
+    function pageForParagraph(p) {
+        for (let i = 0; i < pages.length; ++i) {
+            const pg = pages[i]
+            for (let j = 0; j < pg.length; ++j)
+                if (pg[j].p === p) return i
+        }
+        return -1
+    }
+
+    function turnNext() {
+        if (flipping) return
+        if (pageIndex < pageCount - 1) {
+            startFlip(pageIndex + 1, true)
+        } else if (app.currentChapterIndex < app.chapterCount - 1) {
+            app.nextChapter()
+        } else {
+            app.setStatus("已是最后一章")
+        }
+    }
+
+    function turnPrev() {
+        if (flipping) return
+        if (pageIndex > 0) {
+            startFlip(pageIndex - 1, false)
+        } else if (app.currentChapterIndex > 0) {
+            app.prevChapter()
+            jumpLastPage = true
+        } else {
+            app.setStatus("已是第一章")
+        }
+    }
+    property bool jumpLastPage: false
+
+    function startFlip(target, forward) {
+        if (rc.pageAnim === "none") {
+            pageIndex = target
+            updateProgress()
+            return
+        }
+        flipFrom = pageIndex
+        flipTo = target
+        flipForward = forward
+        flipping = true
+        flipProgress = 0
+        flipAnim.restart()
+    }
+
+    // 九宫格动作执行（与 legado ClickAction 一致）
+    function doAction(action) {
+        switch (action) {
+        case -1: break
+        case 0: page.toggleMenu(); break
+        case 1: turnNext(); break
+        case 2: turnPrev(); break
+        case 3: app.nextChapter(); break
+        case 4: app.prevChapter(); break
+        case 5: app.tts.prevParagraph(); break
+        case 6: app.tts.nextParagraph(); break
+        case 7: app.addBookmark(app.currentChapterTitle); break
+        case 8: app.setStatus("编辑正文即将支持"); break
+        case 9: app.setStatus("替换净化始终生效"); break
+        case 10: if (nav) nav.openToc(); break
+        case 11: page.searchOpen = true; break
+        case 12: toggleAutoRead(); break
+        }
+    }
+
+    // ---- 首次点击区域引导 ----
+    // 只返回 Android/Windows 字体都稳定支持的箭头；其余动作仅显示文字，
+    // 避免 ☰ / 🔖 / ✎ / ▤ / ⌕ / ▶ 在 Android 上变成方框。
+    function actionIcon(a) {
+        switch (a) {
+        case 1: return "→"
+        case 2: return "←"
+        case 3: return "↓"
+        case 4: return "↑"
+        default: return ""
+        }
+    }
+
+    function actionLabel(a) {
+        const names = rc.actionNames()
+        return names[a + 1] || "无动作"
+    }
+
+    function showGuide() { guideVisible = true; menuVisible = false; menuSheet = 0 }
+    function dismissGuide() { guideVisible = false; rc.guideShown = true }
+    // 引导层点击即执行真实动作，与正文九宫格完全一致
+    function guideAction(a) {
+        dismissGuide()
+        page.doAction(a)
+    }
+
+    function zoneAt(x, y) {
+        const col = x < width / 3 ? 0 : (x < width * 2 / 3 ? 1 : 2)
+        const row = y < height / 3 ? 0 : (y < height * 2 / 3 ? 1 : 2)
+        return row * 3 + col
+    }
+
+    function toggleMenu() {
+        if (menuSheet !== 0) { menuSheet = 0; return }
+        menuVisible = !menuVisible
+    }
+
+    // 全面屏：阅读页占满窗口 + Android 隐藏底部导航栏（顶部状态栏保留）；桌面同时切换原生全屏。
+    function toggleFullScreen() {
+        const on = !rc.fullScreen
+        rc.fullScreen = on
+        menuVisible = false
+        menuSheet = 0
+        platform.setImmersive(on && page.visible)
+        syncStatusBar()
+        if (nav && nav.setWindowFullScreen)
+            nav.setWindowFullScreen(on)
+        app.setStatus(on ? "已进入全面屏" : "已退出全面屏")
+    }
+
+    function toggleAutoRead() {
+        autoReading = !autoReading
+        if (autoReading) app.setStatus("自动翻页已开启")
+        else app.setStatus("自动翻页已关闭")
+    }
+
+    // 章节变化 / 尺寸变化 → 重新分页
+    Connections {
+        target: app
+        onReaderChanged: repaginateTimer.restart()
+    }
+    Timer { id: repaginateTimer; interval: 80; onTriggered: page.repaginate() }
+
+    onWidthChanged: repaginateTimer.restart()
+    onHeightChanged: repaginateTimer.restart()
+
+    Connections {
+        target: rc
+        onChanged: {
+            repaginateTimer.restart()
+            page.syncStatusBar()
+        }
+    }
+
+    // 朗读进度 → 跳到段落所在页
+    Connections {
+        target: app.tts
+        function onParagraphChanged(p) {
+            const idx = page.pageForParagraph(p)
+            if (idx >= 0 && idx !== page.pageIndex) {
+                page.pageIndex = idx
+                page.updateProgress()
+            }
+        }
+    }
+
+    // 自动翻页（滚动/翻页通吃）
+    Timer {
+        id: autoReadTimer
+        interval: Math.max(100, 2200 - rc.autoReadSpeed * 55)
+        running: autoReading && menuSheet === 0 && !menuVisible
+        repeat: true
+        onTriggered: {
+            if (page.scrollMode) {
+                const maxY = Math.max(0, scrollFlick.contentHeight - scrollFlick.height)
+                if (scrollFlick.contentY >= maxY) page.turnNext()
+                else scrollFlick.contentY = Math.min(maxY, scrollFlick.contentY + 12)
+            } else {
+                if (page.pageIndex >= page.pageCount - 1
+                    && app.currentChapterIndex >= app.chapterCount - 1)
+                    page.toggleAutoRead()
+                else
+                    page.turnNext()
+            }
+        }
+    }
+
+    // ---- 正文区 ----
+    Item {
+        id: pageArea
+        anchors.fill: parent
+
+        // 滚动模式：连续文本（拖拽由手势区统一接管，interactive 关闭）
+        Flickable {
+            id: scrollFlick
+            anchors.fill: parent
+            visible: page.scrollMode
+            interactive: false
+            clip: true
+            contentWidth: width
+            contentHeight: scrollBody.implicitHeight + rc.paddingB + rc.paddingT
+            Text {
+                id: scrollBody
+                x: rc.paddingH
+                width: pageArea.width - rc.paddingH * 2
+                y: page.bodyTop
+                text: app.currentContent
+                color: rc.textColor
+                font.pixelSize: rc.textSize
+                font.bold: rc.textBold === 1
+                font.family: rc.fontName !== "" ? rc.fontName : ""
+                font.letterSpacing: rc.letterSpacing
+                lineHeight: 1.35 + rc.lineSpacingExtra / 60.0
+                lineHeightMode: Text.ProportionalHeight
+                wrapMode: Text.WrapAnywhere
+            }
+            ScrollIndicator.vertical: ScrollIndicator {}
+        }
+
+        // 分页模式：静态当前页 + 翻页动画层
+        Item {
+            id: staticPage
+            anchors.fill: parent
+            visible: !page.scrollMode && !page.flipping
+            PageItem { lines: page.pages[page.pageIndex] || [] }
+        }
+
+        // 翻页动画层
+        //   cover/slide: 双页平移（cover: to 覆盖滑入；slide: from 滑出）
+        //   simulate:    卷页 —— from 静止，to 页从卷起点右侧露出，
+        //                Canvas 画卷曲弧线/页背面/投影
+        Item {
+            id: flipLayer
+            anchors.fill: parent
+            visible: page.flipping
+            z: 5
+
+            readonly property bool simulate: rc.pageAnim === "simulate"
+            // 卷起点 x（页宽 * (1-progress)）
+            readonly property real curlX: page.width * (1 - page.flipProgress)
+
+            // from 页：simulate 只显示未卷起的左半 [0, curlX]；cover/slide 平移
+            Item {
+                id: fromClip
+                x: 0
+                width: flipLayer.simulate ? flipLayer.curlX : page.width
+                height: page.height
+                clip: true
+                PageItem {
+                    id: fromPage
+                    lines: page.pages[page.flipFrom >= 0 ? page.flipFrom : page.pageIndex] || []
+                    // cover/simulate: from 页静止（被裁剪或被覆盖）；仅 slide 左移滑出
+                    x: rc.pageAnim === "slide" ? -page.width * page.flipProgress : 0
+                    y: 0
+                }
+            }
+
+            // to 页露出区（simulate）：x 从卷起点到页宽
+            Item {
+                id: curlReveal
+                visible: flipLayer.simulate
+                x: flipLayer.curlX
+                width: page.width - flipLayer.curlX
+                height: page.height
+                clip: true
+                PageItem {
+                    id: toPageCurl
+                    lines: page.pages[page.flipTo >= 0 ? page.flipTo : page.pageIndex] || []
+                    x: -flipLayer.curlX
+                }
+            }
+
+            // to 页（cover/slide 平移）
+            PageItem {
+                id: toPage
+                visible: !flipLayer.simulate
+                lines: page.pages[page.flipTo >= 0 ? page.flipTo : page.pageIndex] || []
+                x: rc.pageAnim === "cover"
+                   ? page.width * (1 - page.flipProgress)
+                   : page.width * (1 - page.flipProgress)
+                y: 0
+            }
+
+            // 卷页弧线（仅 simulate）
+            Canvas {
+                id: curlCanvas
+                anchors.fill: parent
+                visible: flipLayer.simulate
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    const w = width, h = height
+                    const t = page.flipProgress
+                    if (t <= 0.01 || t >= 0.99) return
+                    const cx = w * (1 - t)                       // 卷起点
+                    const r = w * 0.22 * Math.sin(Math.PI * t)   // 卷曲半径（中段最大）
+                    const my = h / 2
+                    // 1) 卷起处投在 to 页上的阴影（卷起点右侧渐变）
+                    const shadow = ctx.createLinearGradient(cx, 0, cx + r * 1.4, 0)
+                    shadow.addColorStop(0, Qt.rgba(0, 0, 0, 0.28 * Math.min(1, t * 4)))
+                    shadow.addColorStop(1, Qt.rgba(0, 0, 0, 0))
+                    ctx.fillStyle = shadow
+                    ctx.beginPath()
+                    // 阴影区域：卷曲弧线右侧
+                    ctx.moveTo(cx, 0)
+                    ctx.quadraticCurveTo(cx + r, my, cx, h)
+                    ctx.lineTo(w, h)
+                    ctx.lineTo(w, 0)
+                    ctx.closePath()
+                    ctx.fill()
+                    // 2) 卷页背面（弧线左侧窄条，米白渐变 + 立体感）
+                    const back = ctx.createLinearGradient(cx - r * 0.5, 0, cx, 0)
+                    back.addColorStop(0, Qt.rgba(0.93, 0.91, 0.85, 0.95))
+                    back.addColorStop(0.8, Qt.rgba(0.80, 0.78, 0.72, 0.95))
+                    back.addColorStop(1, Qt.rgba(0.62, 0.60, 0.55, 0.95))
+                    ctx.fillStyle = back
+                    ctx.beginPath()
+                    // 卷页背面：左侧直线 + 右侧卷曲弧（镜像贝塞尔）
+                    ctx.moveTo(cx, 0)
+                    ctx.quadraticCurveTo(cx + r, my, cx, h)
+                    ctx.quadraticCurveTo(cx + r * 0.35, my, cx - r * 0.5, 0)
+                    ctx.closePath()
+                    ctx.fill()
+                    // 3) 卷起边缘高光线
+                    ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.5)
+                    ctx.lineWidth = 1.5
+                    ctx.beginPath()
+                    ctx.moveTo(cx, 0)
+                    ctx.quadraticCurveTo(cx + r, my, cx, h)
+                    ctx.stroke()
+                }
+            }
+            Connections {
+                target: page
+                function onFlipProgressChanged() { if (flipLayer.simulate) curlCanvas.requestPaint() }
+            }
+
+            // cover/slide 模式移动页边缘阴影
+            Rectangle {
+                visible: !flipLayer.simulate && page.flipProgress > 0.02
+                width: 30
+                height: parent.height
+                x: toPage.x - width
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: "#50000000" }
+                    GradientStop { position: 1; color: "#00000000" }
+                }
+                opacity: 0.7
+            }
+        }
+    }
+
+    // 单页渲染组件：按 Paginator 行数据绘制；朗读时高亮当前段落
+    component PageItem: Item {
+        id: pageItem
+        property var lines: []
+        readonly property int ttsParagraph:
+            app.tts.speaking || app.tts.paused ? app.tts.currentParagraph : -1
+        width: page.width
+        height: page.height
+        // 不透明底色：翻页动画时遮住底层页面，避免两页文字重叠
+        Rectangle {
+            anchors.fill: parent
+            color: rc.bgColor
+        }
+        Image {
+            anchors.fill: parent
+            visible: rc.bgImage !== "" && !rc.nightMode
+            source: rc.bgImage === "" ? "" : "file:///" + rc.bgImage.replace(/\\/g, "/")
+            fillMode: Image.PreserveAspectCrop
+            cache: true
+        }
+        Column {
+            x: rc.paddingH
+            y: page.bodyTop
+            spacing: 0
+            Repeater {
+                model: pageItem.lines
+                Item {
+                    width: page.width - rc.paddingH * 2
+                    // 行盒高度 + 段间距（Paginator 计算的 spaceBefore），保证画面上
+                    // 的填充与分页判断完全一致，否则底部会凭空少一到两行。
+                    height: modelData.h + (modelData.sb || 0)
+                    // 朗读段落高亮底色（legado 朗读段浅蓝底）
+                    Rectangle {
+                        visible: modelData.p === pageItem.ttsParagraph
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: modelData.h
+                        color: "#334285F4"
+                    }
+                    Text {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: modelData.h
+                        verticalAlignment: Text.AlignVCenter
+                        text: modelData.t
+                        color: rc.textColor
+                        font.pixelSize: modelData.sz
+                        font.bold: modelData.title || rc.textBold === 1
+                        font.family: rc.fontName !== "" ? rc.fontName : ""
+                        font.letterSpacing: rc.letterSpacing
+                    }
+                }
+            }
+        }
+    }
+
+    // 排版滑条（字号/字距/行距/段距/边距通用，- 滑条 + 值）
+    component TypesetSlider: RowLayout {
+        id: tsSlider
+        property string label: ""
+        property real min: 0
+        property real max: 100
+        property real step: 1
+        property int decimals: 0
+        property real value: 0
+        signal applied(real v)
+        Layout.fillWidth: true
+        Layout.preferredHeight: 30
+        spacing: 8
+        Text { text: tsSlider.label; color: page.menuFgSub; font.pixelSize: 12; Layout.preferredWidth: 36 }
+        Rectangle {
+            width: 30; height: 26; radius: 4; color: page.menuChip
+            Text { anchors.centerIn: parent; text: "−"; color: page.menuFg; font.pixelSize: 14 }
+            MouseArea { anchors.fill: parent; onClicked: tsSlider.applied(Math.max(tsSlider.min, tsSlider.value - tsSlider.step)) }
+        }
+        Slider {
+            Layout.fillWidth: true
+            from: tsSlider.min; to: tsSlider.max
+            stepSize: tsSlider.step
+            value: tsSlider.value
+            onMoved: tsSlider.applied(value)
+        }
+        Rectangle {
+            width: 30; height: 26; radius: 4; color: page.menuChip
+            Text { anchors.centerIn: parent; text: "+"; color: page.menuFg; font.pixelSize: 14 }
+            MouseArea { anchors.fill: parent; onClicked: tsSlider.applied(Math.min(tsSlider.max, tsSlider.value + tsSlider.step)) }
+        }
+        Label {
+            text: tsSlider.decimals > 0 ? tsSlider.value.toFixed(tsSlider.decimals) : tsSlider.value
+            color: page.menuFg; font.pixelSize: 12; Layout.preferredWidth: 34
+            horizontalAlignment: Text.AlignRight
+        }
+    }
+
+    // ---- 翻页动画 ----
+    NumberAnimation {
+        id: flipAnim
+        target: page
+        property: "flipProgress"
+        from: 0; to: 1
+        duration: 260
+        easing.type: Easing.OutQuad
+        onStopped: {
+            page.pageIndex = page.flipTo
+            page.flipping = false
+            page.updateProgress()
+        }
+    }
+
+    // ---- 手势：点击（九宫格） + 拖拽翻页/滚动 + 滚轮 ----
+    MouseArea {
+        id: gesture
+        anchors.fill: parent
+        property real dragStartY: 0
+        property real pressContentY: 0
+        onPressed: {
+            page.dragStartX = mouse.x
+            dragStartY = mouse.y
+            pressContentY = scrollFlick.contentY
+            page.dragDelta = 0
+            page.dragging = true
+        }
+        onPositionChanged: {
+            if (!page.dragging) return
+            page.dragDelta = mouse.x - page.dragStartX
+            if (page.scrollMode && page.menuSheet === 0 && !page.menuVisible) {
+                const maxY = Math.max(0, scrollFlick.contentHeight - scrollFlick.height)
+                scrollFlick.contentY = page.qBound2(0, pressContentY - (mouse.y - dragStartY), maxY)
+            } else if (!page.scrollMode && !page.flipping && page.menuSheet === 0 && !page.menuVisible) {
+                if (Math.abs(page.dragDelta) > 30 && page.dragDelta < 0) {
+                    page.flipping = true
+                    page.flipForward = true
+                    page.flipTo = Math.min(page.pageIndex + 1, page.pageCount - 1)
+                    page.flipFrom = page.pageIndex
+                    page.flipProgress = Math.min(1, Math.abs(page.dragDelta) / page.width)
+                }
+            }
+        }
+        onReleased: {
+            page.dragging = false
+            const moved = Math.abs(page.dragDelta)
+            if (page.scrollMode) {
+                if (moved < 12) {
+                    if (page.menuVisible || page.menuSheet !== 0)
+                        page.toggleMenu()
+                    else
+                        page.doAction(rc.clickAction(page.zoneAt(mouse.x, mouse.y)))
+                } else {
+                    const maxY = Math.max(1, scrollFlick.contentHeight - scrollFlick.height)
+                    app.setProgress(Math.round(scrollFlick.contentY * 100 / maxY))
+                }
+                page.dragDelta = 0
+                return
+            }
+            if (page.flipping && !flipAnim.running) {
+                if (moved > 30 && page.dragDelta < 0) {
+                    page.flipping = false
+                    if (page.pageIndex >= page.pageCount - 1
+                        && app.currentChapterIndex < app.chapterCount - 1)
+                        app.nextChapter()
+                    else if (page.pageIndex < page.pageCount - 1)
+                        page.startFlip(page.pageIndex + 1, true)
+                } else {
+                    page.flipping = false
+                }
+                page.dragDelta = 0
+                return
+            }
+            if (moved < 12) {
+                if (page.menuVisible || page.menuSheet !== 0) {
+                    page.toggleMenu()
+                    page.menuSheet = 0
+                } else {
+                    page.doAction(rc.clickAction(page.zoneAt(mouse.x, mouse.y)))
+                }
+            }
+            page.dragDelta = 0
+        }
+        onWheel: {
+            if (wheel.angleDelta.y < 0) page.turnNext()
+            else page.turnPrev()
+        }
+    }
+
+    function qBound2(lo, v, hi) { return Math.max(lo, Math.min(hi, v)) }
+
+    // 键盘翻页（桌面端；对应 legado PageKey）
+    Keys.onPressed: {
+        if (page.guideVisible) {
+            // 引导显示时拦截翻页：Back / Esc 关闭
+            if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back
+                || event.key === Qt.Key_Backspace)
+                page.dismissGuide()
+            event.accepted = true
+            return
+        }
+        if (event.key === Qt.Key_Right || event.key === Qt.Key_PageDown
+            || event.key === Qt.Key_Space) page.turnNext()
+        else if (event.key === Qt.Key_Left || event.key === Qt.Key_PageUp) page.turnPrev()
+        else if (event.key === Qt.Key_Escape && page.menuVisible) page.toggleMenu()
+        else if (event.key === Qt.Key_F11 && nav && nav.toggleWindowFullScreen) nav.toggleWindowFullScreen()
+        else if (event.key === Qt.Key_Menu) page.toggleMenu()
+    }
+    focus: true
+
+    // ---- 页脚（legado footer：书名 | 页进度 + 时间 + 电量） ----
+    Item {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: Math.max(rc.paddingB, 16)
+        visible: !page.menuVisible && page.menuSheet === 0
+        property string clock: Qt.formatDateTime(new Date(), "hh:mm")
+        Timer { interval: 15000; running: true; repeat: true
+                onTriggered: parent.clock = Qt.formatDateTime(new Date(), "hh:mm") }
+        Rectangle {
+            visible: rc.showFooterLine
+            anchors.top: parent.top
+            width: parent.width; height: 1
+            color: rc.textColor
+            opacity: 0.2
+        }
+        Label {
+            visible: rc.showFooterChapterName
+            anchors.left: parent.left; anchors.leftMargin: rc.paddingH
+            anchors.verticalCenter: parent.verticalCenter
+            text: app.currentBookName
+            color: rc.textColor; opacity: 0.55; font.pixelSize: 11
+            elide: Text.ElideRight; width: parent.width * 0.5
+        }
+        Label {
+            anchors.right: parent.right; anchors.rightMargin: rc.paddingH
+            anchors.verticalCenter: parent.verticalCenter
+            text: {
+                let parts = []
+                if (rc.showFooterProgress)
+                    parts.push((app.currentChapterIndex + 1) + "/" + app.chapterCount
+                               + "  " + (page.pageCount > 0
+                                         ? Math.round(page.pageIndex * 100 / Math.max(1, page.pageCount - 1)) : 0) + "%")
+                if (rc.showFooterTime)
+                    parts.push(parent.clock)
+                if (rc.showFooterBattery)
+                    parts.push(platform.batteryLevel >= 0 ? platform.batteryLevel + "%" : "")
+                return parts.filter(function(s){ return s !== "" }).join("  ")
+            }
+            color: rc.textColor; opacity: 0.55; font.pixelSize: 11
+        }
+    }
+
+    // ---- 页眉（legado header：章节名 + 分隔线） ----
+    Item {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: Math.max(rc.paddingT, 16)
+        visible: !page.menuVisible && page.menuSheet === 0 && rc.showHeaderLine
+        Label {
+            anchors.left: parent.left; anchors.leftMargin: rc.paddingH
+            anchors.verticalCenter: parent.verticalCenter
+            text: app.currentChapterTitle
+            color: rc.textColor; opacity: 0.55; font.pixelSize: 11
+            elide: Text.ElideRight
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width; height: 1
+            color: rc.textColor; opacity: 0.2
+        }
+    }
+
+    // ---- 亮度压暗层 ----
+    // 纯视觉层，不能放 MouseArea：否则亮度 < 100% 时整页点击都会被吞掉。
+    Rectangle {
+        anchors.fill: parent
+        color: "#241A0E"
+        opacity: (100 - app.brightness) / 100 * 0.62
+        visible: app.brightness < 100
+    }
+
+    // ---- 左侧亮度调节（复刻 legado：仅菜单展开时显示，自动亮度 + 竖向滑条） ----
+    Column {
+        id: brightnessBar
+        z: 10
+        anchors.left: parent.left
+        anchors.leftMargin: 12
+        anchors.top: topBar.bottom
+        anchors.bottom: bottomBar.top
+        anchors.topMargin: 12
+        anchors.bottomMargin: 12
+        width: 40
+        spacing: 6
+        visible: page.menuVisible && page.menuSheet === 0
+        opacity: visible ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+        Item {
+            width: parent.width
+            height: 30
+            GlyphIcon {
+                anchors.centerIn: parent
+                name: "sun"
+                size: 20
+                color: page.brightnessFollow ? uiPalette.primary : page.topFg
+                opacity: page.brightnessFollow ? 1 : 0.7
+            }
+            MouseArea {
+                anchors.fill: parent
+                onClicked: page.brightnessFollow = !page.brightnessFollow
+            }
+        }
+        Slider {
+            id: brightnessSlider
+            width: parent.width
+            height: Math.max(60, brightnessBar.height - 46)
+            orientation: Qt.Vertical
+            from: 0
+            to: 100
+            stepSize: 1
+            value: app.brightness
+            enabled: !page.brightnessFollow
+            onMoved: app.brightness = value
+        }
+    }
+    property bool brightnessFollow: false   // 亮度跟随系统（桌面无系统亮度接口，仅记忆开关）
+
+    // ---- scrim ----
+    Rectangle {
+        anchors.fill: parent
+        visible: page.menuVisible
+        color: "#1B1B1B"
+        opacity: 0.32
+        Behavior on opacity { NumberAnimation { duration: 140 } }
+        MouseArea {
+            anchors.fill: parent
+            onClicked: { page.menuVisible = false; page.menuSheet = 0 }
+        }
+    }
+
+    // ---- 顶部菜单 ----
+    Rectangle {
+        id: topBar
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 92
+        color: page.menuBg
+        y: page.menuVisible && page.menuSheet === 0 ? 0 : -height
+        Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+
+        // 与正文的细分隔线（同底色时仍能看出菜单边界）
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 1
+            color: page.menuChip
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 52
+                anchors.leftMargin: 4
+                anchors.rightMargin: 8
+                spacing: 0
+                Item {
+                    width: 44; height: 44
+                    GlyphIcon { anchors.centerIn: parent; name: "back"; size: 20; color: page.topFg }
+                    MouseArea { anchors.fill: parent; onClicked: nav.back() }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    Label {
+                        text: app.currentBookName
+                        color: page.topFg; font.pixelSize: 15; font.bold: true
+                        elide: Text.ElideRight; Layout.fillWidth: true
+                    }
+                }
+                // 换源
+                Item {
+                    width: 44; height: 44
+                    Text { anchors.centerIn: parent; text: "⇄"; color: page.topFg; font.pixelSize: 17 }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            page.menuVisible = false
+                            app.searchForChangeSource()
+                            changeSourceDialog.open()
+                        }
+                    }
+                }
+                // 全面屏
+                Item {
+                    width: 44; height: 44
+                    GlyphIcon {
+                        anchors.centerIn: parent
+                        name: rc.fullScreen ? "fullscreen_exit" : "fullscreen"
+                        size: 20
+                        color: page.topFg
+                    }
+                    MouseArea { anchors.fill: parent; onClicked: page.toggleFullScreen() }
+                }
+                // 更多（书签等）
+                Item {
+                    width: 44; height: 44
+                    Text { anchors.centerIn: parent; text: "⋮"; color: page.topFg; font.pixelSize: 18 }
+                    MouseArea { anchors.fill: parent; onClicked: moreMenu.open() }
+                }
+            }
+            Label {
+                Layout.preferredHeight: 36
+                leftPadding: 56
+                text: app.currentChapterTitle
+                color: page.topFgSub; font.pixelSize: 12
+                elide: Text.ElideRight; Layout.fillWidth: true
+            }
+        }
+        Menu {
+            id: moreMenu
+            MenuItem { text: "添加书签"; onTriggered: app.addBookmark(app.currentChapterTitle) }
+            MenuItem { text: "跳转到本章开头"; onTriggered: { page.pageIndex = 0; page.updateProgress() } }
+            MenuItem { text: "全文搜索"; onTriggered: page.searchOpen = true }
+            MenuItem { text: "界面设置"; onTriggered: page.menuSheet = 1 }
+            MenuItem {
+                text: app.downloading ? "取消缓存" : "缓存全书"
+                onTriggered: app.downloading ? app.cancelDownload() : app.downloadAllChapters()
+            }
+            MenuItem { text: "导出 TXT"; onTriggered: app.exportBookTxt() }
+        }
+    }
+
+    // ---- 底部菜单（legado：4 圆钮 + 页面进度 + 目录/朗读/界面/设置） ----
+    Rectangle {
+        id: bottomBar
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: page.menuSheet !== 0 || !page.menuVisible ? 0 : 168
+        visible: page.menuSheet === 0 && page.menuVisible
+        color: page.menuBg
+        Behavior on height { NumberAnimation { duration: 160 } }
+
+        // 与正文的细分隔线
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 1
+            color: page.menuChip
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 20
+            anchors.rightMargin: 20
+            spacing: 2
+
+            // 行 1：4 个圆形按钮（全文搜索 / 自动翻页 / 替换净化 / 夜间模式）
+            // 用「等分 Item + 居中圆底 + 居中矢量图标」实现，避免 RoundButton 的
+            // contentItem 被控件尺寸挤压导致图标偏移、按钮挤在左侧。
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 64
+                spacing: 0
+                Repeater {
+                    model: [
+                        { icon: "search", active: false,
+                          act: function() { page.menuVisible = false; page.searchOpen = true } },
+                        { icon: "play", active: page.autoReading,
+                          act: function() { page.toggleAutoRead() } },
+                        { icon: "swap", active: false,
+                          act: function() { app.setStatus("替换净化规则生效中") } },
+                        { icon: "moon", active: rc.nightMode,
+                          act: function() { rc.nightMode = !rc.nightMode } }
+                    ]
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 64
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 46
+                            height: 46
+                            radius: 23
+                            color: modelData.active ? uiPalette.primary : page.menuChip
+                            GlyphIcon {
+                                anchors.centerIn: parent
+                                name: modelData.icon
+                                size: 20
+                                color: modelData.active ? "#FFFFFF" : page.menuFg
+                            }
+                        }
+                        MouseArea { anchors.fill: parent; onClicked: modelData.act() }
+                    }
+                }
+            }
+
+            // 行 2：上一章 | 页面进度滑条 | 下一章
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 44
+                spacing: 10
+                Text {
+                    text: "上一章"
+                    color: app.currentChapterIndex > 0 ? page.topFg : page.topFgSub
+                    font.pixelSize: 13
+                    MouseArea { anchors.fill: parent; onClicked: { page.menuVisible = false; app.prevChapter() } }
+                }
+                Slider {
+                    id: pageSlider
+                    Layout.fillWidth: true
+                    from: 0
+                    to: Math.max(0, page.pageCount - 1)
+                    value: Math.min(page.pageIndex, to)
+                    enabled: page.pageCount > 1
+                    onMoved: {
+                        page.pageIndex = value
+                        page.updateProgress()
+                    }
+                }
+                Text {
+                    text: "下一章"
+                    color: app.currentChapterIndex < app.chapterCount - 1 ? page.topFg : page.topFgSub
+                    font.pixelSize: 13
+                    MouseArea { anchors.fill: parent; onClicked: { page.menuVisible = false; app.nextChapter() } }
+                }
+            }
+
+            // 行 3：目录 | 朗读 | 界面 | 设置
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 52
+                spacing: 0
+                Repeater {
+                    model: [
+                        { icon: "list", label: "目录", act: function(){ page.menuVisible = false; nav.openToc() } },
+                        { icon: "read", label: "朗读", act: function(){ page.menuSheet = 2 } },
+                        { icon: "Aa", label: "界面", act: function(){ page.menuSheet = 1 } },
+                        { icon: "gear", label: "设置", act: function(){ page.menuSheet = 3 } }
+                    ]
+                    Item {
+                        Layout.fillWidth: true
+                        height: 50
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: 2
+                            Text { anchors.horizontalCenter: parent.horizontalCenter
+                                   text: modelData.icon === "list" ? "▤"
+                                                         : modelData.icon === "read" ? "▷"
+                                                         : modelData.icon === "gear" ? "⚙"
+                                                         : modelData.icon
+                                   color: page.topFg; font.pixelSize: 15 }
+                            Text { anchors.horizontalCenter: parent.horizontalCenter
+                                   text: modelData.label; color: page.topFg; font.pixelSize: 11 }
+                        }
+                        MouseArea { anchors.fill: parent; onClicked: modelData.act() }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 界面面板（对照 legado 新版 ReadStyleDialog） ----
+    Rectangle {
+        id: interfaceSheet
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 340
+        visible: page.menuSheet === 1
+        color: page.menuBg
+        // 背景点击拦截：防止点中面板空白处时穿透到正文层关闭面板
+        MouseArea { anchors.fill: parent; onClicked: { } }
+
+        ColumnLayout {
+            id: interfaceContent
+            property int styleTab: 0
+            anchors.fill: parent
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
+            anchors.topMargin: 8
+            anchors.bottomMargin: 8
+            spacing: 4
+
+            // 标签行：字重 | 字体 | 缩进 | 简/繁 | 边距 | 信息
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                spacing: 8
+                Repeater {
+                    model: [
+                        { label: "中/粗/细" },
+                        { label: "字体" },
+                        { label: "缩进" },
+                        { label: "简繁" },
+                        { label: "边距" },
+                        { label: "信息" }
+                    ]
+                    Rectangle {
+                        Layout.preferredWidth: 62
+                        Layout.preferredHeight: 28
+                        radius: 4
+                        color: interfaceContent.styleTab === index ? uiPalette.primary : page.menuChip
+                        Text { anchors.centerIn: parent; text: modelData.label
+                               color: interfaceContent.styleTab === index ? "#FFFFFF" : page.menuFg; font.pixelSize: 12 }
+                        MouseArea { anchors.fill: parent; onClicked: interfaceContent.styleTab = index }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            // 内容区随标签切换
+            StackLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                currentIndex: interfaceContent.styleTab
+
+                // ---- 排版主面板（始终显示核心滑条） ----
+                ColumnLayout {
+                    spacing: 0
+                    // 字重
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 8
+                        Text { text: "字重"; color: page.menuFgSub; font.pixelSize: 12; Layout.preferredWidth: 36 }
+                        Repeater {
+                            model: [{ label: "细", v: 2 }, { label: "中", v: 0 }, { label: "粗", v: 1 }]
+                            Rectangle {
+                                width: 34; height: 26; radius: 4
+                                color: rc.textBold === modelData.v ? uiPalette.primary : page.menuChip
+                                Text { anchors.centerIn: parent; text: modelData.label
+                                       color: rc.textBold === modelData.v ? "#FFF" : page.menuFg; font.pixelSize: 12 }
+                                MouseArea { anchors.fill: parent; onClicked: rc.textBold = modelData.v }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    // 字号
+                    TypesetSlider { label: "字号"; min: 12; max: 42; step: 1
+                                    value: rc.textSize; onApplied: rc.textSize = v }
+                    // 字距
+                    TypesetSlider { label: "字距"; min: 0; max: 5; step: 0.1; decimals: 1
+                                    value: rc.letterSpacing; onApplied: rc.letterSpacing = v }
+                    // 行距
+                    TypesetSlider { label: "行距"; min: 0; max: 30; step: 1
+                                    value: rc.lineSpacingExtra; onApplied: rc.lineSpacingExtra = v }
+                    // 段距
+                    TypesetSlider { label: "段距"; min: 0; max: 40; step: 1
+                                    value: rc.paragraphSpacing; onApplied: rc.paragraphSpacing = v }
+                    // 缩进
+                    RowLayout {
+                        visible: interfaceContent.styleTab === 2 || interfaceContent.styleTab === 0
+                        Layout.fillWidth: true; spacing: 8
+                        Text { text: "缩进"; color: page.menuFgSub; font.pixelSize: 12; Layout.preferredWidth: 36 }
+                        Repeater {
+                            model: [0, 1, 2, 3, 4]
+                            Rectangle {
+                                width: 28; height: 26; radius: 4
+                                color: rc.paragraphIndent === modelData ? uiPalette.primary : page.menuChip
+                                Text { anchors.centerIn: parent; text: modelData
+                                       color: rc.paragraphIndent === modelData ? "#FFF" : page.menuFg; font.pixelSize: 12 }
+                                MouseArea { anchors.fill: parent; onClicked: rc.paragraphIndent = modelData }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    // 翻页动画
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 4
+                        Text { text: "翻页动画"; color: page.menuFgSub; font.pixelSize: 11 }
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 8
+                            Repeater {
+                                model: [
+                                    { k: "cover", label: "覆盖" }, { k: "slide", label: "滑动" },
+                                    { k: "simulate", label: "仿真" }, { k: "scroll", label: "滚动" },
+                                    { k: "none", label: "无动画" }
+                                ]
+                                Rectangle {
+                                    Layout.preferredWidth: 64; Layout.preferredHeight: 30; radius: 4
+                                    color: rc.pageAnim === modelData.k ? uiPalette.primary : page.menuChip
+                                    Text { anchors.centerIn: parent; text: modelData.label
+                                           color: rc.pageAnim === modelData.k ? "#FFF" : page.menuFg; font.pixelSize: 12 }
+                                    MouseArea { anchors.fill: parent; onClicked: rc.pageAnim = modelData.k }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+
+                    // 主题预设圆块（对齐 legado：微信读书浅绿 + 预设1-5，各自带夜间配色）
+                    ColumnLayout {
+                        Layout.fillWidth: true; spacing: 6
+                        Text { text: "文字颜色和背景（长按自定义）"; color: page.menuFgSub; font.pixelSize: 11 }
+                        Flickable {
+                            id: themeFlick
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 56
+                            contentWidth: themeRow.implicitWidth
+                            contentHeight: 56
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            flickableDirection: Flickable.HorizontalFlick
+                            Row {
+                                id: themeRow
+                                spacing: 2
+                            Repeater {
+                                model: rc.presets
+                                Item {
+                                    width: 38; height: 46
+                                    Column {
+                                        anchors.centerIn: parent
+                                        spacing: 2
+                                        Rectangle {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: 34; height: 34; radius: 17
+                                            color: modelData.bg
+                                            border.color: rc.themeName === modelData.name && !rc.nightMode
+                                                          ? uiPalette.primary : uiPalette.borderStrong
+                                            border.width: rc.themeName === modelData.name && !rc.nightMode ? 3 : 1
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: "A"
+                                                color: modelData.text
+                                                font.pixelSize: 15; font.bold: true
+                                            }
+                                            // 选中勾
+                                            Rectangle {
+                                                visible: rc.themeName === modelData.name && !rc.nightMode
+                                                anchors.right: parent.right
+                                                anchors.bottom: parent.bottom
+                                                width: 12; height: 12; radius: 6
+                                                color: uiPalette.primary
+                                                GlyphIcon { anchors.centerIn: parent; name: "check"; size: 8; color: "#FFF" }
+                                            }
+                                        }
+                                        Text {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            text: modelData.name === "微信读书" ? "微信" : modelData.name.replace("预设", "")
+                                            color: rc.themeName === modelData.name && !rc.nightMode
+                                                   ? uiPalette.primary : page.menuFgSub
+                                            font.pixelSize: 9
+                                        }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: { rc.presetIndex = index; rc.nightMode = false }
+                                    }
+                                }
+                            }
+                            // 夜间圆块（用当前预设的夜间底色）
+                            Item {
+                                width: 38; height: 46
+                                Column {
+                                    anchors.centerIn: parent
+                                    spacing: 2
+                                    Rectangle {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: 34; height: 34; radius: 17
+                                        color: rc.presets.length > 0
+                                               ? rc.presets[Math.max(0, Math.min(rc.presetIndex, rc.presets.length - 1))].nightBg
+                                               : "#000000"
+                                        border.color: rc.nightMode ? uiPalette.primary : uiPalette.borderStrong
+                                        border.width: rc.nightMode ? 3 : 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "A"
+                                            color: rc.presets.length > 0
+                                                   ? rc.presets[Math.max(0, Math.min(rc.presetIndex, rc.presets.length - 1))].nightText
+                                                   : "#ADADAD"
+                                            font.pixelSize: 15; font.bold: true
+                                        }
+                                        Rectangle {
+                                            visible: rc.nightMode
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            width: 12; height: 12; radius: 6
+                                            color: uiPalette.primary
+                                            GlyphIcon { anchors.centerIn: parent; name: "check"; size: 8; color: "#FFF" }
+                                        }
+                                    }
+                                    Text {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: "夜间"; color: rc.nightMode ? uiPalette.primary : page.menuFgSub
+                                        font.pixelSize: 9
+                                    }
+                                }
+                                MouseArea { anchors.fill: parent; onClicked: rc.nightMode = true }
+                            }
+                            // 自定义背景图
+                            Item {
+                                width: 38; height: 46
+                                Column {
+                                    anchors.centerIn: parent
+                                    spacing: 2
+                                    Rectangle {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: 34; height: 34; radius: 17
+                                        color: page.menuChip
+                                        border.color: rc.bgImage !== "" ? uiPalette.primary : uiPalette.borderStrong
+                                        border.width: rc.bgImage !== "" ? 2 : 1
+                                        Text { anchors.centerIn: parent; text: rc.bgImage !== "" ? "图" : "+"
+                                               color: page.menuFg; font.pixelSize: 15 }
+                                    }
+                                    Text {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: "背景图"; color: page.menuFgSub; font.pixelSize: 9
+                                    }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        if (rc.bgImage !== "") {
+                                            rc.bgImage = ""
+                                            app.setStatus("已恢复纯色背景")
+                                        } else {
+                                            imageDialog.open()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
+
+                    // 亮度
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 8
+                        Text { text: "亮度"; color: page.menuFgSub; font.pixelSize: 12; Layout.preferredWidth: 36 }
+                        Rectangle {
+                            width: 76; height: 26; radius: 13
+                            color: page.brightnessFollow ? uiPalette.primary : page.menuChip
+                            Text { anchors.centerIn: parent; text: "跟随系统"
+                                   color: page.brightnessFollow ? "#FFF" : page.menuFg; font.pixelSize: 11 }
+                            MouseArea { anchors.fill: parent; onClicked: page.brightnessFollow = !page.brightnessFollow }
+                        }
+                        Slider {
+                            Layout.fillWidth: true
+                            from: 20; to: 100
+                            value: app.brightness
+                            enabled: !page.brightnessFollow
+                            onMoved: app.brightness = value
+                        }
+                        Label { text: app.brightness + "%"; color: page.menuFg; font.pixelSize: 12; Layout.preferredWidth: 40 }
+                    }
+                }
+
+                // ---- 字体面板 ----
+                ColumnLayout {
+                    spacing: 4
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "选择字体"; color: page.menuFg; font.pixelSize: 13 }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            width: 72; height: 28; radius: 4; color: page.menuChip
+                            Text { anchors.centerIn: parent; text: "导入字体"; color: page.menuFg; font.pixelSize: 12 }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: fontDialog.open()
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Repeater {
+                            model: rc.fontList
+                            Rectangle {
+                                width: 100; height: 30; radius: 4
+                                color: rc.fontPath === modelData.path ? uiPalette.primary : page.menuChip
+                                Text { anchors.centerIn: parent; text: modelData.name
+                                       elide: Text.ElideRight; width: 92
+                                       color: rc.fontPath === modelData.path ? "#FFF" : page.menuFg
+                                       font.pixelSize: 11; horizontalAlignment: Text.AlignHCenter }
+                                MouseArea { anchors.fill: parent; onClicked: rc.fontPath = modelData.path }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 100; height: 30; radius: 4; color: page.menuChip
+                        visible: rc.fontPath !== ""
+                        Text { anchors.centerIn: parent; text: "默认字体"; color: page.menuFg; font.pixelSize: 12 }
+                        MouseArea { anchors.fill: parent; onClicked: rc.fontPath = "" }
+                    }
+                    Item { Layout.fillHeight: true }
+                }
+
+                // ---- 缩进面板 ----
+                ColumnLayout {
+                    spacing: 8
+                    Text { text: "首行缩进（字符数）"; color: page.menuFg; font.pixelSize: 13 }
+                    RowLayout {
+                        Repeater {
+                            model: [0, 1, 2, 3, 4]
+                            Rectangle {
+                                width: 34; height: 28; radius: 4
+                                color: rc.paragraphIndent === modelData ? uiPalette.primary : page.menuChip
+                                Text { anchors.centerIn: parent; text: modelData
+                                       color: rc.paragraphIndent === modelData ? "#FFF" : page.menuFg }
+                                MouseArea { anchors.fill: parent; onClicked: rc.paragraphIndent = modelData }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Item { Layout.fillHeight: true }
+                }
+
+                // ---- 简繁面板 ----
+                ColumnLayout {
+                    spacing: 8
+                    Text { text: "简繁转换"; color: page.menuFg; font.pixelSize: 13 }
+                    RowLayout {
+                        Repeater {
+                            model: [
+                                { label: "关闭", v: 0 }, { label: "繁→简", v: 1 }, { label: "简→繁", v: 2 }
+                            ]
+                            Rectangle {
+                                width: 72; height: 30; radius: 4
+                                color: rc.convertMode === modelData.v ? uiPalette.primary : page.menuChip
+                                Text { anchors.centerIn: parent; text: modelData.label
+                                       color: rc.convertMode === modelData.v ? "#FFF" : page.menuFg; font.pixelSize: 12 }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        if (rc.convertMode !== modelData.v) {
+                                            rc.convertMode = modelData.v
+                                            app.refreshReadingContent()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Text { text: "基于 OpenCC 字级映射（3881 对），切换后当前章节立即重新应用"
+                           color: page.menuFgSub; font.pixelSize: 11; wrapMode: Text.WrapAnywhere
+                           Layout.fillWidth: true }
+                    Item { Layout.fillHeight: true }
+                }
+
+                // ---- 边距面板 ----
+                ColumnLayout {
+                    spacing: 4
+                    TypesetSlider { label: "左右边距"; min: 0; max: 80; step: 1
+                                    value: rc.paddingH; onApplied: rc.paddingH = v }
+                    TypesetSlider { label: "上边距"; min: 0; max: 120; step: 1
+                                    value: rc.paddingT; onApplied: rc.paddingT = v }
+                    TypesetSlider { label: "下边距"; min: 0; max: 120; step: 1
+                                    value: rc.paddingB; onApplied: rc.paddingB = v }
+                    RowLayout {
+                        Text { text: "页眉分隔线"; color: page.menuFg; font.pixelSize: 12 }
+                        Switch { checked: rc.showHeaderLine; onToggled: rc.showHeaderLine = checked }
+                        Text { text: "页脚分隔线"; color: page.menuFg; font.pixelSize: 12 }
+                        Switch { checked: rc.showFooterLine; onToggled: rc.showFooterLine = checked }
+                        Item { Layout.fillWidth: true }
+                    }
+                    RowLayout {
+                        Text { text: "页脚显示"; color: page.menuFg; font.pixelSize: 12 }
+                        Repeater {
+                            model: [
+                                { label: "书名", k: "chapter" }, { label: "进度", k: "progress" },
+                                { label: "时间", k: "time" }, { label: "电量", k: "battery" }
+                            ]
+                            Rectangle {
+                                width: 50; height: 26; radius: 4
+                                property bool on: {
+                                    switch (modelData.k) {
+                                    case "chapter": return rc.showFooterChapterName
+                                    case "progress": return rc.showFooterProgress
+                                    case "time": return rc.showFooterTime
+                                    case "battery": return rc.showFooterBattery
+                                    }
+                                    return false
+                                }
+                                color: on ? uiPalette.primary : page.menuChip
+                                Text { anchors.centerIn: parent; text: modelData.label
+                                       color: parent.on ? "#FFF" : page.menuFg; font.pixelSize: 11 }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        switch (modelData.k) {
+                                        case "chapter": rc.showFooterChapterName = !rc.showFooterChapterName; break
+                                        case "progress": rc.showFooterProgress = !rc.showFooterProgress; break
+                                        case "time": rc.showFooterTime = !rc.showFooterTime; break
+                                        case "battery": rc.showFooterBattery = !rc.showFooterBattery; break
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Item { Layout.fillHeight: true }
+                }
+
+                // ---- 信息面板 ----
+                ColumnLayout {
+                    spacing: 6
+                    Label { text: "书名：" + app.currentBookName; color: page.menuFg; font.pixelSize: 13 }
+                    Label { text: "章节：" + app.currentChapterTitle; color: page.menuFg; font.pixelSize: 13; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Label { text: "进度：第 " + (app.currentChapterIndex + 1) + " / " + app.chapterCount + " 章"; color: page.menuFg; font.pixelSize: 13 }
+                    Label { text: "总页数：" + page.pageCount; color: page.menuFg; font.pixelSize: 13 }
+                    Item { Layout.fillHeight: true }
+                }
+            }
+        }
+    }
+
+    // ---- 朗读面板（对照 legado ReadAloudDialog） ----
+    Rectangle {
+        id: aloudSheet
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 200
+        visible: page.menuSheet === 2
+        color: page.menuBg
+        // 背景点击拦截：防止点中面板空白处时穿透到正文层关闭面板
+        MouseArea { anchors.fill: parent; onClicked: { } }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 24
+            anchors.rightMargin: 24
+            anchors.topMargin: 10
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                // 引擎模式切换（对应 legado 系统/在线朗读）：auto 本机优先 / local 仅本机 / edge 仅在线
+                Repeater {
+                    model: [
+                        { key: "auto",  name: "自动（本机优先）" },
+                        { key: "local", name: "本机引擎" },
+                        { key: "edge",  name: "在线语音" }
+                    ]
+                    delegate: Rectangle {
+                        property bool active: app.tts.ttsMode === modelData.key
+                        width: modeText.implicitWidth + 24; height: 28; radius: 6
+                        color: active ? uiPalette.primary : "transparent"
+                        border.color: active ? uiPalette.primary : uiPalette.border
+                        Text { id: modeText; anchors.centerIn: parent; text: modelData.name
+                               color: parent.active ? "#FFF" : page.menuFg; font.pixelSize: 12 }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                app.tts.stop()
+                                app.tts.ttsMode = modelData.key
+                            }
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            Text {
+                text: {
+                    if (!app.tts.localAvailable && !app.tts.edgeAvailable)
+                        return "当前环境没有可用的 TTS 引擎"
+                    if (app.tts.ttsMode === "edge")
+                        return "在线引擎: Edge 神经语音（" + app.tts.edgeVoiceName() + "）"
+                    if (app.tts.ttsMode === "local" && !app.tts.localAvailable)
+                        return "本机无引擎，请改用在线语音"
+                    return "朗读引擎: " + app.tts.engineName
+                }
+                color: page.menuFgSub; font.pixelSize: 12
+                elide: Text.ElideRight; Layout.fillWidth: true
+            }
+
+            // 播放控制
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignHCenter
+                spacing: 40
+                Item {
+                    width: 52; height: 52
+                    Rectangle { anchors.centerIn: parent; width: 46; height: 46; radius: 23; color: page.menuChip
+                                Text { anchors.centerIn: parent; text: "上段"; color: page.menuFg; font.pixelSize: 12 } }
+                    MouseArea { anchors.fill: parent; onClicked: app.tts.prevParagraph() }
+                }
+                Item {
+                    width: 52; height: 52
+                    Rectangle { anchors.centerIn: parent; width: 46; height: 46; radius: 23
+                                color: uiPalette.primary
+                                Text { anchors.centerIn: parent
+                                       text: app.tts.speaking ? "暂停" : "▶"
+                                       color: "#FFF"; font.pixelSize: app.tts.speaking ? 12 : 17 } }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (app.tts.speaking) app.tts.pause()
+                            else if (app.tts.paused) app.tts.resume()
+                            else app.tts.speakParagraphs(app.chapterParagraphs(),
+                                                         Math.max(0, page.currentParagraphOfPage()))
+                        }
+                    }
+                }
+                Item {
+                    width: 52; height: 52
+                    Rectangle { anchors.centerIn: parent; width: 46; height: 46; radius: 23; color: page.menuChip
+                                Text { anchors.centerIn: parent; text: "下段"; color: page.menuFg; font.pixelSize: 12 } }
+                    MouseArea { anchors.fill: parent; onClicked: app.tts.nextParagraph() }
+                }
+                Item {
+                    width: 52; height: 52
+                    Rectangle { anchors.centerIn: parent; width: 46; height: 46; radius: 23; color: page.menuChip
+                                Text { anchors.centerIn: parent; text: "停止"; color: page.menuFg; font.pixelSize: 12 } }
+                    MouseArea { anchors.fill: parent; onClicked: app.tts.stop() }
+                }
+            }
+
+            // 语速
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Text { text: "语速"; color: page.menuFgSub; font.pixelSize: 12; Layout.preferredWidth: 36 }
+                Slider {
+                    Layout.fillWidth: true
+                    from: 0.5; to: 2.5; stepSize: 0.1
+                    value: app.tts.speed
+                    onMoved: app.tts.speed = value
+                }
+                Label { text: app.tts.speed.toFixed(1) + "x"; color: page.menuFg; font.pixelSize: 12; Layout.preferredWidth: 40 }
+            }
+
+            // 定时关闭
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Text { text: "定时"; color: page.menuFgSub; font.pixelSize: 12; Layout.preferredWidth: 36 }
+                Repeater {
+                    model: ["关闭", "10分钟", "20分钟", "30分钟", "60分钟"]
+                    Rectangle {
+                        width: 56; height: 26; radius: 4
+                        color: aloudTimerLabel.text === modelData ? uiPalette.primary : page.menuChip
+                        Text { id: dummy; visible: false; text: modelData }
+                        Text { anchors.centerIn: parent; text: modelData
+                               color: aloudTimerLabel.text === modelData ? "#FFF" : page.menuFg; font.pixelSize: 11 }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                aloudTimerLabel.text = modelData
+                                const minutes = modelData === "关闭" ? 0 : parseInt(modelData)
+                                if (minutes > 0) {
+                                    aloudStopTimer.interval = minutes * 60000
+                                    aloudStopTimer.restart()
+                                    app.setStatus("朗读将在 " + minutes + " 分钟后停止")
+                                } else {
+                                    aloudStopTimer.stop()
+                                }
+                            }
+                        }
+                    }
+                }
+                Label { id: aloudTimerLabel; text: "关闭"; visible: false }
+                Item { Layout.fillWidth: true }
+            }
+        }
+        Timer {
+            id: aloudStopTimer
+            interval: 60000; repeat: false
+            onTriggered: { app.tts.stop(); app.setStatus("朗读定时结束") }
+        }
+    }
+
+    function currentParagraphOfPage() {
+        const pg = pages[pageIndex] || []
+        for (let j = 0; j < pg.length; ++j)
+            if (pg[j].p >= 0) return pg[j].p
+        return 0
+    }
+
+    // ---- 设置面板（点击区域 / 音量键 / 自动翻页速度） ----
+    Rectangle {
+        id: settingSheet
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: Math.min(400, page.height * 0.72)
+        visible: page.menuSheet === 3
+        color: page.menuBg
+        // 背景点击拦截：防止点中面板空白处时穿透到正文层关闭面板
+        MouseArea { anchors.fill: parent; onClicked: { } }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 20
+            anchors.rightMargin: 20
+            anchors.topMargin: 10
+            spacing: 6
+
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "阅读设置"; color: page.menuFg; font.pixelSize: 14; font.bold: true }
+                Item { Layout.fillWidth: true }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "全面屏阅读"; color: page.menuFg; font.pixelSize: 13 }
+                Label { text: "隐藏导航栏 / 应用外框"; color: page.menuFgSub; font.pixelSize: 11 }
+                Item { Layout.fillWidth: true }
+                Switch {
+                    checked: rc.fullScreen
+                    onToggled: {
+                        rc.fullScreen = checked
+                        platform.setImmersive(checked && page.visible)
+                        page.syncStatusBar()
+                        if (nav && nav.setWindowFullScreen)
+                            nav.setWindowFullScreen(checked && page.visible)
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "音量键翻页"; color: page.menuFg; font.pixelSize: 13 }
+                Switch { checked: rc.volumeKeyPage; onToggled: rc.volumeKeyPage = checked }
+                Item { Layout.fillWidth: true }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "点击区域引导"; color: page.menuFg; font.pixelSize: 13 }
+                Label { text: "首次进入自动显示"; color: page.menuFgSub; font.pixelSize: 11 }
+                Item { Layout.fillWidth: true }
+                Rectangle {
+                    Layout.preferredWidth: 64; Layout.preferredHeight: 28; radius: 14; color: uiPalette.primary
+                    Text { anchors.centerIn: parent; text: "查看"; color: "#FFF"; font.pixelSize: 12 }
+                    MouseArea { anchors.fill: parent; onClicked: page.showGuide() }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "自动翻页速度"; color: page.menuFg; font.pixelSize: 13 }
+                Slider {
+                    id: autoSpeedSlider
+                    Layout.fillWidth: true
+                    from: 1; to: 40; stepSize: 1
+                    value: rc.autoReadSpeed
+                    onMoved: rc.autoReadSpeed = value
+                }
+                Label { text: rc.autoReadSpeed; color: page.menuFg; Layout.preferredWidth: 30 }
+            }
+            Text { text: "点击区域设置（点击格子切换动作）"; color: page.menuFgSub; font.pixelSize: 12 }
+            // 九宫格
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 3
+                rows: 3
+                columnSpacing: 4; rowSpacing: 4
+                Repeater {
+                    model: 9
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 44
+                        color: page.menuChip
+                        radius: 4
+                        border.color: settingSheet.zoneActionEditing === index ? uiPalette.primary : "transparent"
+                        border.width: settingSheet.zoneActionEditing === index ? 2 : 0
+                        Text {
+                            anchors.centerIn: parent
+                            text: rc.actionNames()[rc.clickActions[index] + 1] || "无"
+                            color: page.menuFg; font.pixelSize: 12
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                settingSheet.zoneActionEditing = index
+                                zoneActionMenu.popup()
+                            }
+                        }
+                    }
+                }
+            }
+            property int zoneActionEditing: -1
+            Menu {
+                id: zoneActionMenu
+                Repeater {
+                    model: rc.actionNames()
+                    MenuItem {
+                        text: modelData
+                        onTriggered: {
+                            if (settingSheet.zoneActionEditing >= 0)
+                                rc.setClickAction(settingSheet.zoneActionEditing, index - 1)
+                        }
+                    }
+                }
+            }
+            Item { Layout.fillHeight: true }
+        }
+    }
+
+    // ---- 全文搜索 ----
+    Popup {
+        id: searchPopup
+        anchors.centerIn: parent
+        width: Math.min(560, page.width - 40)
+        height: Math.min(420, page.height - 80)
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onOpened: searchField.text = ""
+        onClosed: page.searchOpen = false
+        background: Rectangle { color: page.menuBg; radius: 8 }
+        contentItem: ColumnLayout {
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                TextField {
+                    id: searchField
+                    Layout.fillWidth: true
+                    // 与右侧按钮同高、同基线垂直居中
+                    Layout.preferredHeight: 38
+                    Layout.alignment: Qt.AlignVCenter
+                    placeholderText: "搜索本书全文…"
+                    color: page.menuFg
+                    onAccepted: resultList.model = app.searchInBook(searchField.text)
+                }
+                Rectangle {
+                    Layout.preferredWidth: 64
+                    Layout.preferredHeight: 38
+                    Layout.alignment: Qt.AlignVCenter
+                    radius: 4
+                    color: uiPalette.primary
+                    Text { anchors.centerIn: parent; text: "搜索"; color: "#FFF"; font.pixelSize: 13 }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: resultList.model = app.searchInBook(searchField.text)
+                    }
+                }
+            }
+            ListView {
+                id: resultList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: []
+                delegate: ItemDelegate {
+                    width: resultList.width
+                    height: 56
+                    contentItem: ColumnLayout {
+                        spacing: 2
+                        Label { text: modelData.title; color: uiPalette.primary; font.pixelSize: 12 }
+                        Label { text: modelData.excerpt; color: page.menuFg; font.pixelSize: 12
+                                elide: Text.ElideRight; Layout.fillWidth: true }
+                    }
+                    onClicked: {
+                        page.searchOpen = false
+                        app.loadChapter(modelData.chapterIndex)
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 字体导入 ----
+    FileDialog {
+        id: fontDialog
+        title: "选择字体文件 (ttf/otf)"
+        nameFilters: ["字体文件 (*.ttf *.otf *.ttc)"]
+        onAccepted: {
+            var p = ""
+            if (fontDialog.selectedFiles && fontDialog.selectedFiles.length > 0)
+                p = fontDialog.selectedFiles[0].toString()
+            else if (fontDialog.fileUrls && fontDialog.fileUrls.length > 0)
+                p = fontDialog.fileUrls[0].toString()
+            rc.importFont(p.replace("file:///", "").replace("file://", ""))
+        }
+    }
+
+    // ---- 背景图导入 ----
+    FileDialog {
+        id: imageDialog
+        title: "选择背景图片"
+        nameFilters: ["图片文件 (*.png *.jpg *.jpeg *.webp *.bmp)"]
+        onAccepted: {
+            var p = ""
+            if (imageDialog.selectedFiles && imageDialog.selectedFiles.length > 0)
+                p = imageDialog.selectedFiles[0].toString()
+            else if (imageDialog.fileUrls && imageDialog.fileUrls.length > 0)
+                p = imageDialog.fileUrls[0].toString()
+            var norm = rc.normalizeBackgroundImage(p)
+            if (norm !== "")
+                rc.bgImage = norm
+            else
+                app.setStatus("背景图导入失败")
+            app.setStatus("背景图已设置，再次点击图块可恢复纯色")
+        }
+    }
+
+    // 换源候选弹窗（对应 legado ChangeBookSourceDialog）
+    Popup {
+        id: changeSourceDialog
+        parent: Overlay.overlay
+        width: Math.min(parent.width * 0.92, 520)
+        height: Math.min(parent.height * 0.75, 640)
+        anchors.centerIn: parent
+        modal: true
+        background: Rectangle { color: page.menuBg; radius: 12 }
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 16
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    text: "换源 · " + app.currentBookName
+                    color: page.menuFg; font.pixelSize: 16; font.bold: true
+                    Layout.fillWidth: true
+                }
+                Text {
+                    text: app.busy ? "搜索中…" : app.searchResults.count + " 个候选"
+                    color: page.menuFgSub; font.pixelSize: 12
+                }
+                Item {
+                    width: 20; height: 20
+                    GlyphIcon { anchors.centerIn: parent; name: "close"; size: 16; color: page.menuFg }
+                    MouseArea { anchors.fill: parent; anchors.margins: -8; onClicked: changeSourceDialog.close() }
+                }
+            }
+            Label {
+                visible: !app.busy && app.searchResults.count === 0
+                text: "没有其他书源提供这本书\n（可在书源页启用更多书源后重试）"
+                color: page.menuFgSub; font.pixelSize: 13
+                horizontalAlignment: Text.AlignHCenter
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: 32
+            }
+            ListView {
+                id: csList
+                Layout.fillWidth: true; Layout.fillHeight: true
+                clip: true
+                spacing: 8
+                model: app.searchResults
+                delegate: Rectangle {
+                    width: csList.width
+                    height: csCol.implicitHeight + 20
+                    radius: 10
+                    color: csMa.pressed ? page.menuFgSub : page.menuChip
+                    border.color: page.menuChip
+                    ColumnLayout {
+                        id: csCol
+                        anchors.fill: parent; anchors.margins: 10
+                        spacing: 4
+                        Label {
+                            text: model.originName
+                            color: page.menuFg; font.pixelSize: 14; font.bold: true
+                            elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                        Label {
+                            text: (model.author || "佚名") + (model.latest ? " · 最新：" + model.latest : "")
+                            color: page.menuFgSub; font.pixelSize: 12
+                            elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                    }
+                    Rectangle {
+                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                        anchors.rightMargin: 12
+                        width: 44; height: 24; radius: 12
+                        color: model.inShelf ? uiPalette.primary : "transparent"
+                        border.color: uiPalette.primary
+                        Text {
+                            anchors.centerIn: parent
+                            text: model.inShelf ? "当前" : "换源"
+                            color: model.inShelf ? "white" : uiPalette.primary
+                            font.pixelSize: 11
+                        }
+                    }
+                    MouseArea {
+                        id: csMa
+                        anchors.fill: parent
+                        onClicked: {
+                            app.changeSource(index)
+                            changeSourceDialog.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 首次点击区域引导（对照 legado ClickActionConfigDialog）----
+    // 全屏半透明 3×3 区域，显示当前九宫格动作；点击任一区域会关闭引导并执行真实动作。
+    Rectangle {
+        id: guideOverlay
+        anchors.fill: parent
+        visible: page.guideVisible
+        z: 60
+        color: "#99343434"
+        opacity: visible ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 150 } }
+        // 拦截底层手势
+        MouseArea { anchors.fill: parent; onClicked: { } }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 6
+            spacing: 6
+
+            // 标题栏（legado：半透明卡片 + 关闭图标）
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                radius: 4
+                color: "#99343434"
+                border.color: "#22FFFFFF"
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 8
+                    Label {
+                        text: "点击区域引导"
+                        color: "#FFFFFF"
+                        font.pixelSize: 15
+                        Layout.fillWidth: true
+                    }
+                    Item {
+                        Layout.preferredWidth: 40; Layout.preferredHeight: 40
+                        GlyphIcon { anchors.centerIn: parent; name: "close"; size: 18; color: "#FFFFFF" }
+                        MouseArea { anchors.fill: parent; onClicked: page.dismissGuide() }
+                    }
+                }
+            }
+
+            // 3×3 九宫格：标签与真实点击区域一一对应
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                columns: 3
+                rows: 3
+                columnSpacing: 6
+                rowSpacing: 6
+                Repeater {
+                    model: 9
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: 4
+                        color: index === 4 ? "#B3343434" : "#99343434"
+                        border.color: index === 4 ? "#55FFFFFF" : "#22FFFFFF"
+                        border.width: 1
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: page.actionIcon(rc.clickActions[index])
+                                visible: text !== ""
+                                height: visible ? implicitHeight : 0
+                                color: "#FFFFFF"
+                                font.pixelSize: 24
+                            }
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: page.actionLabel(rc.clickActions[index])
+                                color: "#FFFFFF"
+                                font.pixelSize: 14
+                            }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: page.guideAction(rc.clickActions[index])
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                Label {
+                    text: "点击任意区域立即生效 · 仅首次显示"
+                    color: "#CCFFFFFF"
+                    font.pixelSize: 11
+                    Layout.fillWidth: true
+                }
+                Rectangle {
+                    Layout.preferredWidth: 76; Layout.preferredHeight: 30; radius: 15
+                    color: "#E6FFFFFF"
+                    Text { anchors.centerIn: parent; text: "知道了"; color: "#343434"; font.pixelSize: 13 }
+                    MouseArea { anchors.fill: parent; onClicked: page.dismissGuide() }
+                }
+            }
+        }
+    }
+
+    readonly property color topFg: page.menuFg
+    readonly property color topFgSub: page.menuFgSub
+}

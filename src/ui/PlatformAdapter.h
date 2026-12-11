@@ -1,0 +1,42 @@
+#pragma once
+#include <QObject>
+#include <QString>
+#include <QQuickWindow>
+
+// 平台差异隔离：QML 只通过本对象取路径 / 判断形态，不自己拼 file://
+class PlatformAdapter : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool isMobile READ isMobile CONSTANT)
+    Q_PROPERTY(bool framelessSupported READ isDesktop CONSTANT)
+    Q_PROPERTY(QString titleBarStyle READ titleBarStyle CONSTANT)
+    Q_PROPERTY(QString platformName READ platformName CONSTANT)
+    Q_PROPERTY(QString dataDir READ dataDir CONSTANT)
+    Q_PROPERTY(int batteryLevel READ batteryLevel NOTIFY batteryChanged)public:
+    explicit PlatformAdapter(QObject *parent = nullptr);
+
+    bool isMobile() const;
+    bool isDesktop() const { return !isMobile(); }
+    QString titleBarStyle() const;
+    QString platformName() const;
+    QString dataDir() const;
+    int batteryLevel() const;
+
+    Q_INVOKABLE QString toFileUrl(const QString &path) const;
+    Q_INVOKABLE QString localPath(const QString &url) const;
+    Q_INVOKABLE void openExternal(const QString &url) const;
+
+    // 自绘标题栏：原生窗口拖动 / 缩放 / 最大化；Qt < 5.15 由 QML 回退手算。
+    Q_INVOKABLE bool startSystemMove(QQuickWindow *window);
+    Q_INVOKABLE bool startSystemResize(QQuickWindow *window, int edges);
+    Q_INVOKABLE bool isMaximized(QQuickWindow *window) const;
+    Q_INVOKABLE void toggleMaximize(QQuickWindow *window);
+    Q_INVOKABLE void minimizeWindow(QQuickWindow *window);
+    Q_INVOKABLE void closeWindow(QQuickWindow *window);
+    // 全面屏阅读：Android 保留顶部状态栏、隐藏底部导航栏；桌面为 no-op（由 QML 控制窗口）。
+    Q_INVOKABLE void setImmersive(bool on);
+    // 阅读状态栏配色：Android 状态栏背景跟随阅读主题，图标自动切换深浅；桌面 no-op。
+    Q_INVOKABLE void setStatusBarColor(const QString &color);
+
+signals:
+    void batteryChanged();
+};

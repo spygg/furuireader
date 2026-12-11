@@ -1,0 +1,283 @@
+package cn.furui.reader;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+
+// 自定义 Activity：拦截音量键转发为 PageUp/PageDown（对应 legado 音量键翻页）。
+// 开关由 Qt 侧 ReadConfig 通过 QJniObject 写入静态字段 sVolumeKeyPage。
+public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
+{
+    // Qt 侧同步的"音量键翻页"开关；false 时音量键走系统默认（调音量）
+    public static boolean sVolumeKeyPage = true;
+    // 全面屏阅读开关（Qt 侧 PlatformAdapter.setImmersive 同步）
+    public static boolean sImmersive = false;
+    // 阅读状态栏颜色：跟随阅读背景/顶部菜单；离开阅读页时由 Qt 侧恢复应用底色。
+    private static int sStatusBarColor = 0xFFFAFAFA;
+    private static boolean sDarkStatusIcons = true;
+    // 当前 Activity 引用，供 Qt 侧静态方法使用（content URI 复制等）
+    public static Activity sActivity;
+
+    @Override
+    public void onCreate(android.os.Bundle savedInstanceState)
+    {
+        super.onCreate(savedInstanceState);
+        handleViewIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent)
+    {
+        super.onNewIntent(intent);
+        handleViewIntent(intent);
+    }
+
+    // 文件关联：从文件管理器「用 FuruiReader 打开」时，把 TXT 复制到 files/incoming_book.txt，
+    // 并把原始文件名写入 files/.incoming_book，Qt 启动后读取标记自动导入。
+    private void handleViewIntent(Intent intent)
+    {
+        try {
+            if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()))
+                return;
+            Uri data = intent.getData();
+            if (data == null)
+                return;
+            InputStream in;
+            if ("content".equals(data.getScheme()))
+                in = getContentResolver().openInputStream(data);
+            else
+                in = new FileInputStream(new File(data.getPath()));
+            if (in == null)
+                return;
+            File out = new File(getFilesDir(), "incoming_book.txt");
+            OutputStream fos = new FileOutputStream(out);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0)
+                fos.write(buf, 0, n);
+            fos.close();
+            in.close();
+            String name = data.getLastPathSegment();
+            if (name == null || name.length() == 0)
+                name = "导入书籍.txt";
+            FileOutputStream marker = new FileOutputStream(new File(getFilesDir(), ".incoming_book"));
+            marker.write(name.getBytes("UTF-8"));
+            marker.close();
+        } catch (Throwable t) {
+            // 文件关联失败不应影响正常启动
+        }
+    }
+
+    @Override
+    protected void onStart()
+    {
+        super.onStart();
+        sActivity = this;
+        applyImmersive(sImmersive);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus)
+    {
+        super.onWindowFocusChanged(hasFocus);
+        // 切回前台 / 系统栏被手势唤出后，重新进入沉浸式
+        if (hasFocus && sImmersive)
+            applyImmersive(true);
+    }
+
+    // 全面屏阅读：保留顶部状态栏，只隐藏底部导航栏（对齐福瑞音乐的状态栏处理）。
+    // 名称不能叫 setImmersive：Android API 35 的 Activity 已有同名实例方法，
+    // Java 不允许子类用 static 方法隐藏它（javac: cannot override/hide）。
+    public static void setImmersiveMode(final boolean enable)
+    {
+        sImmersive = enable;
+        final Activity activity = sActivity;
+        if (activity == null)
+            return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (activity instanceof FuruiActivity)
+                    ((FuruiActivity) activity).applyImmersive(enable);
+            }
+        });
+    }
+
+    // Qt 侧在进入阅读页 / 切换阅读主题时传入当前背景色。
+    public static void setReadingStatusBar(final int color)
+    {
+        sStatusBarColor = color;
+        sDarkStatusIcons = isLightColor(color);
+        final Activity activity = sActivity;
+        if (activity == null)
+            return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (activity instanceof FuruiActivity)
+                    ((FuruiActivity) activity).applyStatusBar();
+            }
+        });
+    }
+
+    private static boolean isLightColor(int color)
+    {
+        // sRGB 相对亮度：浅色背景用深色状态栏图标，夜间/深色背景用浅色图标。
+        return androidx.core.graphics.ColorUtils.calculateLuminance(color) >= 0.5;
+    }
+
+    private void applyStatusBar()
+    {
+        try {
+            Window window = getWindow();
+            if (window == null)
+                return;
+            View decor = window.getDecorView();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                // 由系统绘制状态栏背景，颜色跟随阅读主题；不再改 DecorView 底色，
+                // 否则退出阅读后可能把整个窗口底色留成阅读背景色。
+                window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                window.setStatusBarColor(sStatusBarColor);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController controller = window.getInsetsController();
+                if (controller != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                    controller.setSystemBarsAppearance(sDarkStatusIcons ? mask : 0, mask);
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                int flags = decor.getSystemUiVisibility();
+                if (sDarkStatusIcons)
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                else
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                decor.setSystemUiVisibility(flags);
+            }
+        } catch (Throwable t) {
+            // 个别 ROM 不支持时保持普通窗口，不影响阅读
+        }
+    }
+
+    private void applyImmersive(boolean enable)
+    {
+        try {
+            Window window = getWindow();
+            if (window == null)
+                return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // 内容始终避开状态栏；阅读时只隐藏导航栏，顶部系统信息栏保持可见。
+                window.setDecorFitsSystemWindows(true);
+                WindowInsetsController controller = window.getInsetsController();
+                if (controller != null) {
+                    controller.show(WindowInsets.Type.statusBars());
+                    if (enable) {
+                        controller.setSystemBarsBehavior(
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        controller.hide(WindowInsets.Type.navigationBars());
+                    } else {
+                        controller.setSystemBarsBehavior(
+                            WindowInsetsController.BEHAVIOR_DEFAULT);
+                        controller.show(WindowInsets.Type.navigationBars());
+                    }
+                }
+            } else {
+                View decor = window.getDecorView();
+                int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
+                if (enable)
+                    flags |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                           | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                if (sDarkStatusIcons)
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                decor.setSystemUiVisibility(flags);
+            }
+            applyStatusBar();
+        } catch (Throwable t) {
+            // 个别 ROM 不支持时保持普通窗口，不影响阅读
+        }
+    }
+
+    // Android SAF 选择器返回 content:// URI，Qt/QML 无法直接读 —— 复制到应用 files 目录
+    public static String copyUriToApp(String uriStr)
+    {
+        try {
+            if (sActivity == null || uriStr == null || !uriStr.startsWith("content://"))
+                return "";
+            InputStream in = sActivity.getContentResolver().openInputStream(android.net.Uri.parse(uriStr));
+            if (in == null)
+                return "";
+            File out = new File(sActivity.getFilesDir(), "bg_image");
+            FileOutputStream fos = new FileOutputStream(out);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0)
+                fos.write(buf, 0, n);
+            fos.close();
+            in.close();
+            return out.getAbsolutePath();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static KeyEvent replaceKey(KeyEvent event, int newKeyCode)
+    {
+        KeyEvent copy = new KeyEvent(event.getDownTime(), event.getEventTime(),
+                                     event.getAction(), newKeyCode,
+                                     event.getRepeatCount(), event.getMetaState());
+        return copy;
+    }
+
+    private boolean forwardVolume(KeyEvent event)
+    {
+        if (!sVolumeKeyPage)
+            return false;
+        final int keyCode = event.getKeyCode();
+        int newKey;
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+            newKey = KeyEvent.KEYCODE_PAGE_UP;
+        else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+            newKey = KeyEvent.KEYCODE_PAGE_DOWN;
+        else
+            return false;
+        // 替换为翻页键后交给 QtActivityBase.dispatchKeyEvent（Qt 输入管线）
+        try {
+            return dispatchKeyEvent(replaceKey(event, newKey));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event)
+    {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP
+            || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (forwardVolume(event))
+                return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event)
+    {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP
+            || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (forwardVolume(event))
+                return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+}

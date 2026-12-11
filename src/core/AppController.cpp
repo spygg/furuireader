@@ -1,0 +1,3190 @@
+#include "AppController.h"
+#include "BookSourceManager.h"
+#include "HttpClient.h"
+#include "JsonStore.h"
+#include "LocalBook.h"
+#include "Paginator.h"
+#include "ReadConfig.h"
+#include "ReplaceRule.h"
+#include "RuleEngine.h"
+#include "Settings.h"
+#include "TtsController.h"
+
+#include <QCryptographicHash>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QSettings>
+#include <QTimer>
+#include <QUrl>
+
+#include <algorithm>
+
+// ---------------------------------------------------------------------------
+// 模型
+// ---------------------------------------------------------------------------
+BookListModel::BookListModel(QObject *parent) : QAbstractListModel(parent) {}
+
+int BookListModel::rowCount(const QModelIndex &parent) const
+{
+    return parent.isValid() ? 0 : m_books.size();
+}
+
+QHash<int, QByteArray> BookListModel::roleNames() const
+{
+    return {{UrlRole, "url"}, {NameRole, "name"}, {AuthorRole, "author"},
+            {CoverRole, "cover"}, {OriginRole, "origin"}, {OriginNameRole, "originName"},
+            {IntroRole, "intro"}, {LatestRole, "latest"}, {ProgressRole, "progress"},
+            {ChapterCountRole, "chapterCount"}, {ChapterIndexRole, "chapterIndex"}};
+}
+
+QVariant BookListModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() >= m_books.size())
+        return QVariant();
+    const Book &b = m_books.at(index.row());
+    switch (role) {
+    case UrlRole: return b.url;
+    case NameRole: return b.name;
+    case AuthorRole: return b.author;
+    case CoverRole: return b.displayCover();
+    case OriginRole: return b.origin;
+    case OriginNameRole: return b.originName;
+    case IntroRole: return b.displayIntro();
+    case LatestRole: return b.latestChapterTitle;
+    case ProgressRole: return b.totalChapterNum > 0
+                ? int((b.durChapterIndex + 1) * 100 / b.totalChapterNum) : 0;
+    case ChapterCountRole: return b.totalChapterNum;
+    case ChapterIndexRole: return b.durChapterIndex;
+    }
+    return QVariant();
+}
+
+QVariantMap BookListModel::get(int row) const
+{
+    QVariantMap m;
+    if (row < 0 || row >= m_books.size())
+        return m;
+    const Book &b = m_books.at(row);
+    m.insert(QStringLiteral("url"), b.url);
+    m.insert(QStringLiteral("origin"), b.origin);
+    m.insert(QStringLiteral("name"), b.name);
+    m.insert(QStringLiteral("author"), b.author);
+    m.insert(QStringLiteral("intro"), b.displayIntro());
+    m.insert(QStringLiteral("cover"), b.displayCover());
+    m.insert(QStringLiteral("originName"), b.originName);
+    m.insert(QStringLiteral("latest"), b.latestChapterTitle);
+    m.insert(QStringLiteral("kind"), b.kind);
+    m.insert(QStringLiteral("inShelf"), true);
+    return m;
+}
+
+void BookListModel::setBooks(const QVector<Book> &books)
+{
+    beginResetModel();
+    m_books = books;
+    endResetModel();
+    emit countChanged();
+}
+
+SearchListModel::SearchListModel(QObject *parent) : QAbstractListModel(parent) {}
+
+int SearchListModel::rowCount(const QModelIndex &parent) const
+{
+    return parent.isValid() ? 0 : m_books.size();
+}
+
+QHash<int, QByteArray> SearchListModel::roleNames() const
+{
+    return {{UrlRole, "url"}, {NameRole, "name"}, {AuthorRole, "author"},
+            {CoverRole, "cover"}, {OriginRole, "origin"}, {OriginNameRole, "originName"},
+            {IntroRole, "intro"}, {LatestRole, "latest"}, {KindRole, "kind"},
+            {InShelfRole, "inShelf"}};
+}
+
+QVariant SearchListModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() >= m_books.size())
+        return QVariant();
+    const Book &b = m_books.at(index.row());
+    switch (role) {
+    case UrlRole: return b.url;
+    case NameRole: return b.name;
+    case AuthorRole: return b.author;
+    case CoverRole: return b.coverUrl;
+    case OriginRole: return b.origin;
+    case OriginNameRole: return b.originName;
+    case IntroRole: return b.intro;
+    case LatestRole: return b.latestChapterTitle;
+    case KindRole: return b.kind;
+    case InShelfRole: return b.inShelf;
+    }
+    return QVariant();
+}
+
+QVariantMap SearchListModel::get(int row) const
+{
+    QVariantMap m;
+    if (row < 0 || row >= m_books.size())
+        return m;
+    const Book &b = m_books.at(row);
+    m.insert(QStringLiteral("url"), b.url);
+    m.insert(QStringLiteral("origin"), b.origin);
+    m.insert(QStringLiteral("name"), b.name);
+    m.insert(QStringLiteral("author"), b.author);
+    m.insert(QStringLiteral("intro"), b.intro);
+    m.insert(QStringLiteral("cover"), b.coverUrl);
+    m.insert(QStringLiteral("originName"), b.originName);
+    m.insert(QStringLiteral("latest"), b.latestChapterTitle);
+    m.insert(QStringLiteral("inShelf"), b.inShelf);
+    return m;
+}
+
+void SearchListModel::setBooks(const QVector<Book> &books)
+{
+    beginResetModel();
+    m_books = books;
+    endResetModel();
+    emit countChanged();
+}
+
+ChapterListModel::ChapterListModel(QObject *parent) : QAbstractListModel(parent) {}
+
+int ChapterListModel::rowCount(const QModelIndex &parent) const
+{
+    return parent.isValid() ? 0 : m_chapters.size();
+}
+
+QHash<int, QByteArray> ChapterListModel::roleNames() const
+{
+    return {{UrlRole, "url"}, {TitleRole, "title"}, {IndexRole, "index"},
+            {CurrentRole, "current"}, {VolumeRole, "volume"}, {VipRole, "vip"}};
+}
+
+QVariant ChapterListModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() >= m_chapters.size())
+        return QVariant();
+    const Chapter &c = m_chapters.at(index.row());
+    switch (role) {
+    case UrlRole: return c.url;
+    case TitleRole: return c.title;
+    case IndexRole: return c.index;
+    case CurrentRole: return c.index == m_current;
+    case VolumeRole: return c.isVolume;
+    case VipRole: return c.isVip;
+    }
+    return QVariant();
+}
+
+void ChapterListModel::setChapters(const QVector<Chapter> &chapters)
+{
+    beginResetModel();
+    m_chapters = chapters;
+    m_current = -1;
+    endResetModel();
+}
+
+void ChapterListModel::refreshCurrent()
+{
+    emit dataChanged(index(0), index(qMax(0, m_chapters.size() - 1)), {CurrentRole});
+}
+
+SourceListModel::SourceListModel(QObject *parent) : QAbstractListModel(parent) {}
+
+int SourceListModel::rowCount(const QModelIndex &parent) const
+{
+    return parent.isValid() ? 0 : m_sources.size();
+}
+
+QHash<int, QByteArray> SourceListModel::roleNames() const
+{
+    return {{UrlRole, "url"}, {NameRole, "name"}, {GroupRole, "group"},
+            {TypeRole, "type"}, {EnabledRole, "enabled"}};
+}
+
+QVariant SourceListModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() >= m_sources.size())
+        return QVariant();
+    const BookSource &s = m_sources.at(index.row());
+    switch (role) {
+    case UrlRole: return s.url();
+    case NameRole: return s.name();
+    case GroupRole: return s.group();
+    case TypeRole: return s.type();
+    case EnabledRole: return s.enabled();
+    }
+    return QVariant();
+}
+
+void SourceListModel::setSources(const QVector<BookSource> &sources)
+{
+    beginResetModel();
+    m_sources = sources;
+    endResetModel();
+}
+
+QVariantMap SourceListModel::get(int row) const
+{
+    QVariantMap m;
+    if (row < 0 || row >= m_sources.size())
+        return m;
+    const BookSource &s = m_sources.at(row);
+    m.insert(QStringLiteral("url"), s.url());
+    m.insert(QStringLiteral("name"), s.name());
+    m.insert(QStringLiteral("group"), s.group());
+    m.insert(QStringLiteral("type"), s.type());
+    m.insert(QStringLiteral("enabled"), s.enabled());
+    return m;
+}
+
+// ---------------------------------------------------------------------------
+// 门面
+// ---------------------------------------------------------------------------
+AppController::AppController(QObject *parent)
+    : QObject(parent)
+{
+    m_readConfig = new ReadConfig(this);
+    m_tts = new TtsController(this);
+    m_fontSize = Settings::integer(QStringLiteral("fontSize"), 22);
+    m_lineHeight = Settings::store()->value(QStringLiteral("lineHeight"), 1.7).toDouble();
+    m_paragraphIndent = Settings::integer(QStringLiteral("paragraphIndent"), 0);
+    m_brightness = Settings::integer(QStringLiteral("brightness"), 100);
+    m_theme = Settings::string(QStringLiteral("theme"), QStringLiteral("paper"));
+    m_shelfSort = Settings::string(QStringLiteral("shelfSort"), QStringLiteral("recent"));
+    m_shelfGrid = Settings::boolean(QStringLiteral("shelfGrid"), true);
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this]() { endReading(); });
+    refreshShelf();
+    refreshSources();
+    refreshRssSources();
+    loadBookmarks();
+}
+
+void AppController::setStatus(const QString &text)
+{
+    m_status = text;
+    emit statusChanged();
+}
+
+void AppController::clearStatus() { setStatus(QString()); }
+
+void AppController::setBusy(bool busy)
+{
+    if (m_busy == busy)
+        return;
+    m_busy = busy;
+    emit busyChanged();
+}
+
+void AppController::setFontSize(int size)
+{
+    size = qBound(12, size, 42);
+    if (size == m_fontSize)
+        return;
+    m_fontSize = size;
+    Settings::setValue(QStringLiteral("fontSize"), size);
+    emit readerChanged();
+}
+
+void AppController::setTheme(const QString &theme)
+{
+    if (m_theme == theme)
+        return;
+    m_theme = theme;
+    Settings::setValue(QStringLiteral("theme"), theme);
+    emit readerChanged();
+}
+
+void AppController::setLineHeight(double value)
+{
+    value = qBound(1.2, value, 2.4);
+    if (qFuzzyCompare(value, m_lineHeight))
+        return;
+    m_lineHeight = value;
+    Settings::setValue(QStringLiteral("lineHeight"), value);
+    emit readerChanged();
+}
+
+void AppController::setParagraphIndent(int value)
+{
+    value = qBound(0, value, 4);
+    if (value == m_paragraphIndent)
+        return;
+    m_paragraphIndent = value;
+    Settings::setValue(QStringLiteral("paragraphIndent"), value);
+    emit readerChanged();
+}
+
+void AppController::setBrightness(int value)
+{
+    value = qBound(20, value, 100);
+    if (value == m_brightness)
+        return;
+    m_brightness = value;
+    Settings::setValue(QStringLiteral("brightness"), value);
+    emit readerChanged();
+}
+
+QStringList AppController::searchHistory() const
+{
+    return JsonStore::instance()->searchHistory();
+}
+
+QString AppController::dataDir() const
+{
+    return Settings::dataDir();
+}
+
+void AppController::refreshShelf()
+{
+    QVector<Book> books = JsonStore::instance()->books();
+    for (Book &b : books)
+        b.inShelf = true;
+    if (m_shelfSort == QStringLiteral("name")) {
+        std::stable_sort(books.begin(), books.end(), [](const Book &a, const Book &b) {
+            return a.name.localeAwareCompare(b.name) < 0;
+        });
+    } else if (m_shelfSort == QStringLiteral("update")) {
+        std::stable_sort(books.begin(), books.end(), [](const Book &a, const Book &b) {
+            return a.latestChapterTime > b.latestChapterTime;
+        });
+    } else if (m_shelfSort == QStringLiteral("recent")) {
+        std::stable_sort(books.begin(), books.end(), [](const Book &a, const Book &b) {
+            return a.durChapterTime > b.durChapterTime;
+        });
+    }
+    if (!m_shelfGroup.isEmpty()) {
+        QVector<Book> filtered;
+        for (const Book &b : books) {
+            if (groupName(b.group) == m_shelfGroup)
+                filtered << b;
+        }
+        books = filtered;
+    }
+    m_shelf.setBooks(books);
+    emit shelfChanged();
+}
+
+void AppController::setShelfGroup(const QString &group)
+{
+    if (m_shelfGroup == group)
+        return;
+    m_shelfGroup = group;
+    refreshShelf();
+}
+
+void AppController::saveBookGroups(const QStringList &names)
+{
+    QJsonArray arr;
+    for (const QString &n : names)
+        arr.append(n);
+    Settings::setValue(QStringLiteral("bookGroups"),
+                       QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+    emit bookGroupsChanged();
+}
+
+QStringList AppController::bookGroups() const
+{
+    QStringList out;
+    const QString raw = Settings::string(QStringLiteral("bookGroups"));
+    if (!raw.isEmpty()) {
+        const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+        for (const QJsonValue &v : doc.array()) {
+            const QString n = v.toString();
+            if (!n.isEmpty() && !out.contains(n))
+                out << n;
+        }
+    }
+    return out;
+}
+
+int AppController::ensureGroupIndex(const QString &name)
+{
+    const QString n = name.trimmed();
+    if (n.isEmpty() || n == QStringLiteral("未分组"))
+        return 0;
+    QStringList names = bookGroups();
+    int idx = names.indexOf(n);
+    if (idx < 0) {
+        names << n;
+        saveBookGroups(names);
+        idx = names.size() - 1;
+    }
+    return idx + 1;
+}
+
+QString AppController::groupName(int group) const
+{
+    if (group <= 0)
+        return QStringLiteral("未分组");
+    const QStringList names = bookGroups();
+    if (group - 1 < names.size())
+        return names.at(group - 1);
+    return QStringLiteral("分组 %1").arg(group);
+}
+
+QVariantList AppController::shelfGroupCounts() const
+{
+    QMap<QString, int> counts;
+    for (const Book &b : JsonStore::instance()->books())
+        counts[groupName(b.group)] += 1;
+    QVariantList out;
+    QVariantMap all;
+    all.insert(QStringLiteral("name"), QString());
+    all.insert(QStringLiteral("label"), QStringLiteral("全部"));
+    all.insert(QStringLiteral("count"), JsonStore::instance()->books().size());
+    out << all;
+    for (const QString &n : bookGroups()) {
+        if (counts.value(n) <= 0)
+            continue;
+        QVariantMap m;
+        m.insert(QStringLiteral("name"), n);
+        m.insert(QStringLiteral("label"), n);
+        m.insert(QStringLiteral("count"), counts.value(n));
+        out << m;
+    }
+    if (counts.value(QStringLiteral("未分组")) > 0) {
+        QVariantMap m;
+        m.insert(QStringLiteral("name"), QStringLiteral("未分组"));
+        m.insert(QStringLiteral("label"), QStringLiteral("未分组"));
+        m.insert(QStringLiteral("count"), counts.value(QStringLiteral("未分组")));
+        out << m;
+    }
+    return out;
+}
+
+void AppController::addBookGroup(const QString &name)
+{
+    const QString n = name.trimmed();
+    if (n.isEmpty())
+        return;
+    QStringList names = bookGroups();
+    if (names.contains(n))
+        return;
+    names << n;
+    saveBookGroups(names);
+    emit shelfChanged();
+}
+
+void AppController::removeBookGroup(const QString &name)
+{
+    QStringList names = bookGroups();
+    if (!names.removeOne(name))
+        return;
+    saveBookGroups(names);
+    if (m_shelfGroup == name)
+        m_shelfGroup.clear();
+    refreshShelf();
+}
+
+void AppController::setBookGroup(const QString &url, const QString &group)
+{
+    Book *p = JsonStore::instance()->findBook(url);
+    if (!p)
+        return;
+    p->group = ensureGroupIndex(group);
+    JsonStore::instance()->saveBooks();
+    refreshShelf();
+}
+
+void AppController::moveBooksToGroup(const QStringList &urls, const QString &group)
+{
+    if (urls.isEmpty())
+        return;
+    const int idx = ensureGroupIndex(group);
+    for (const QString &url : urls) {
+        if (Book *p = JsonStore::instance()->findBook(url))
+            p->group = idx;
+    }
+    JsonStore::instance()->saveBooks();
+    refreshShelf();
+    setStatus(QStringLiteral("已移动 %1 本书").arg(urls.size()));
+}
+
+void AppController::removeBooks(const QStringList &urls)
+{
+    if (urls.isEmpty())
+        return;
+    for (const QString &url : urls) {
+        QDir(Settings::cacheDir(cacheKey(url))).removeRecursively();
+        JsonStore::instance()->removeBook(url);
+    }
+    refreshShelf();
+    setStatus(QStringLiteral("已移出 %1 本书").arg(urls.size()));
+}
+
+void AppController::setShelfSort(const QString &sort)
+{
+    if (m_shelfSort == sort)
+        return;
+    m_shelfSort = sort;
+    Settings::setValue(QStringLiteral("shelfSort"), sort);
+    refreshShelf();
+}
+
+void AppController::setShelfGrid(bool grid)
+{
+    if (m_shelfGrid == grid)
+        return;
+    m_shelfGrid = grid;
+    Settings::setValue(QStringLiteral("shelfGrid"), grid);
+    emit shelfChanged();
+}
+
+void AppController::refreshSources()
+{
+    m_sources.setSources(JsonStore::instance()->sources());
+    refreshExploreSources();
+}
+
+void AppController::refreshExploreSources()
+{
+    m_exploreSources.clear();
+    for (const BookSource &s : JsonStore::instance()->sources()) {
+        if (!s.enabled() || s.type() != 0)
+            continue;
+        if (s.raw.value(QStringLiteral("exploreUrl")).toString().trimmed().isEmpty())
+            continue;
+        if (s.raw.value(QStringLiteral("enabledExplore"), true).toBool() == false)
+            continue;
+        QVariantMap m;
+        m.insert(QStringLiteral("url"), s.url());
+        m.insert(QStringLiteral("name"), s.name());
+        m.insert(QStringLiteral("group"), s.group());
+        m_exploreSources.append(m);
+    }
+    emit exploreSourcesChanged();
+}
+
+static QString localPath(const QString &path)
+{
+    const QString p = path.trimmed();
+    return (p.startsWith(QStringLiteral("file:")) ? QUrl(p).toLocalFile() : p);
+}
+
+void AppController::importLocalBook(const QString &path)
+{
+    const QString file = localPath(path);
+    if (file.isEmpty() || !QFile::exists(file)) {
+        setStatus(QStringLiteral("文件不存在"));
+        return;
+    }
+    Book book = LocalBook::bookFromFile(file);
+    m_localBookUrl = book.url;
+    m_localText = LocalBook::readText(file, book.charset);
+    const QVector<Chapter> toc = LocalBook::parseChapters(file, m_localText);
+    book.totalChapterNum = toc.size();
+    book.durChapterTime = QDateTime::currentMSecsSinceEpoch();
+    JsonStore::instance()->upsertBook(book);
+    refreshShelf();
+    setStatus(QStringLiteral("已导入：%1（%2 章）").arg(book.name).arg(toc.size()));
+    openBook(book.url, book.origin);
+}
+
+QString AppController::localTocRegex() const
+{
+    return Settings::string(QStringLiteral("localTocRegex"), LocalBook::defaultTocRegex());
+}
+
+void AppController::setLocalTocRegex(const QString &pattern)
+{
+    const QString p = pattern.trimmed();
+    if (p.isEmpty()) {
+        Settings::setValue(QStringLiteral("localTocRegex"), QString());
+        setStatus(QStringLiteral("已恢复默认 TXT 目录规则"));
+        return;
+    }
+    const QRegularExpression re(p);
+    if (!re.isValid()) {
+        setStatus(QStringLiteral("正则无效：") + re.errorString());
+        return;
+    }
+    Settings::setValue(QStringLiteral("localTocRegex"), p);
+    setStatus(QStringLiteral("已保存 TXT 目录规则，重新导入后生效"));
+}
+
+void AppController::importBookFromUrl(const QString &url)
+{
+    if (url.trimmed().isEmpty()) {
+        setStatus(QStringLiteral("请输入书籍下载地址"));
+        return;
+    }
+    const QPointer<AppController> self(this);
+    setBusy(true);
+    setStatus(QStringLiteral("正在下载书籍…"));
+    HttpClient::instance()->requestAsync(
+        HttpClient::parseSpec(url.trimmed()),
+        [self, url](const QByteArray &data, const QString &error, int status) {
+            if (self.isNull())
+                return;
+            self->setBusy(false);
+            if (!error.isEmpty() || status < 200 || status >= 300) {
+                self->setStatus(QStringLiteral("书籍下载失败：")
+                                + (error.isEmpty() ? QString::number(status) : error));
+                return;
+            }
+            QString name = QUrl(url.trimmed()).fileName();
+            static const QRegularExpression illegal(QStringLiteral(R"([\\/:*?"<>|])"));
+            name.remove(illegal);
+            if (name.isEmpty())
+                name = QStringLiteral("网络书籍.txt");
+            if (!name.endsWith(QStringLiteral(".txt"), Qt::CaseInsensitive))
+                name += QStringLiteral(".txt");
+            const QString dir = Settings::filePath(QStringLiteral("imports"));
+            QDir().mkpath(dir);
+            const QString path = dir + QLatin1Char('/') + name;
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(data) < 0) {
+                self->setStatus(QStringLiteral("书籍保存失败"));
+                return;
+            }
+            f.close();
+            self->importLocalBook(path);
+        }, 120000);
+}
+
+void AppController::importSourcesFromFile(const QString &path)
+{
+    const QString file = localPath(path);
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly)) {
+        setStatus(QStringLiteral("书源文件读取失败"));
+        return;
+    }
+    importSourcesFromText(QString::fromUtf8(f.readAll()));
+}
+
+void AppController::checkIncomingBook()
+{
+#ifdef Q_OS_ANDROID
+    const QString marker = Settings::dataDir() + QStringLiteral("/.incoming_book");
+    QFile mf(marker);
+    if (!mf.exists())
+        return;
+    QString name;
+    if (mf.open(QIODevice::ReadOnly)) {
+        name = QString::fromUtf8(mf.readAll()).trimmed();
+        mf.close();
+    }
+    QFile::remove(marker);
+    const QString src = Settings::dataDir() + QStringLiteral("/incoming_book.txt");
+    if (!QFile::exists(src))
+        return;
+    static const QRegularExpression illegal(QStringLiteral(R"([\\/:*?"<>|])"));
+    name.remove(illegal);
+    if (name.isEmpty())
+        name = QStringLiteral("导入书籍.txt");
+    if (!name.endsWith(QStringLiteral(".txt"), Qt::CaseInsensitive))
+        name += QStringLiteral(".txt");
+    const QString dir = Settings::dataDir() + QStringLiteral("/imports");
+    QDir().mkpath(dir);
+    const QString dst = dir + QLatin1Char('/') + name;
+    QFile::remove(dst);
+    if (QFile::rename(src, dst) || (QFile::copy(src, dst) && QFile::remove(src)))
+        importLocalBook(dst);
+#endif
+}
+
+void AppController::importSourcesFromUrl(const QString &url)
+{
+    QString target = url.trimmed();
+    if (target.isEmpty()) {
+        setStatus(QStringLiteral("请输入书源链接"));
+        return;
+    }
+    if (!target.contains(QStringLiteral("://")))
+        target.prepend(QStringLiteral("https://"));
+    const QPointer<AppController> self(this);
+    setStatus(QStringLiteral("正在下载书源…"));
+    setBusy(true);
+    HttpClient::instance()->requestAsync(
+        HttpClient::parseSpec(target),
+        [self](const QByteArray &data, const QString &error, int status) {
+            if (self.isNull())
+                return;
+            self->setBusy(false);
+            if (!error.isEmpty() || status < 200 || status >= 300) {
+                self->setStatus(QStringLiteral("书源下载失败：") +
+                                (error.isEmpty() ? QString::number(status) : error));
+                return;
+            }
+            self->importSourcesFromText(QString::fromUtf8(data));
+        }, 60000);
+}
+
+void AppController::importSourcesFromText(const QString &text)
+{
+    QString err;
+    const QVector<BookSource> list = BookSourceManager::parse(text, &err);
+    if (list.isEmpty()) {
+        setStatus(QStringLiteral("未识别到书源：") + err);
+        return;
+    }
+    JsonStore::instance()->addSources(list);
+    refreshSources();
+    setStatus(QStringLiteral("已导入 %1 个书源").arg(list.size()));
+}
+
+void AppController::exportSources(const QString &path)
+{
+    const QString file = localPath(path);
+    QFile f(file);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(JsonStore::instance()->sourcesJson().toUtf8());
+        setStatus(QStringLiteral("书源已导出"));
+    } else {
+        setStatus(QStringLiteral("导出失败"));
+    }
+}
+
+void AppController::setSourceEnabled(const QString &url, bool enabled)
+{
+    JsonStore::instance()->setSourceEnabled(url, enabled);
+    refreshSources();
+}
+
+void AppController::removeSource(const QString &url)
+{
+    JsonStore::instance()->removeSource(url);
+    refreshSources();
+    setStatus(QStringLiteral("书源已删除"));
+}
+
+// 把 QML 表单中的 rule_<Group>_<field> 扁平键还原为 legado 的 rule<Group> 对象。
+static QVariantMap unflattenSourceFields(const QVariantMap &fields, QVariantMap base)
+{
+    for (QVariantMap::const_iterator it = fields.constBegin(); it != fields.constEnd(); ++it) {
+        if (!it.key().startsWith(QLatin1String("rule_")))
+            base.insert(it.key(), it.value());
+    }
+    static const QStringList groups = {QStringLiteral("Search"), QStringLiteral("Explore"),
+                                       QStringLiteral("BookInfo"), QStringLiteral("Toc"),
+                                       QStringLiteral("Content")};
+    for (const QString &g : groups) {
+        const QString prefix = QStringLiteral("rule_") + g + QLatin1Char('_');
+        QVariantMap r = base.value(QStringLiteral("rule") + g).toMap();
+        bool touched = false;
+        for (QVariantMap::const_iterator it = fields.constBegin(); it != fields.constEnd(); ++it) {
+            if (it.key().startsWith(prefix)) {
+                r.insert(it.key().mid(prefix.size()), it.value());
+                touched = true;
+            }
+        }
+        if (touched)
+            base.insert(QStringLiteral("rule") + g, r);
+    }
+    return base;
+}
+
+QVariantMap AppController::sourceFields(int row) const
+{
+    const QVector<BookSource> &list = JsonStore::instance()->sources();
+    if (row < 0 || row >= list.size())
+        return QVariantMap();
+    QVariantMap fields = list.at(row).raw;
+    static const QStringList groups = {QStringLiteral("Search"), QStringLiteral("Explore"),
+                                       QStringLiteral("BookInfo"), QStringLiteral("Toc"),
+                                       QStringLiteral("Content")};
+    for (const QString &g : groups) {
+        const QVariantMap r = list.at(row).rule(g);
+        for (QVariantMap::const_iterator it = r.constBegin(); it != r.constEnd(); ++it)
+            fields.insert(QStringLiteral("rule_") + g + QLatin1Char('_') + it.key(), it.value());
+    }
+    return fields;
+}
+
+bool AppController::saveSourceFields(int row, const QVariantMap &fields)
+{
+    const QVector<BookSource> &list = JsonStore::instance()->sources();
+    if (row < 0 || row >= list.size())
+        return false;
+    const QString url = list.at(row).url();   // URL 是唯一标识，禁止通过表单修改
+    QVariantMap raw = list.at(row).raw;
+    raw.insert(QStringLiteral("bookSourceUrl"), url);
+    if (!JsonStore::instance()->updateSource(url, unflattenSourceFields(fields, raw)))
+        return false;
+    refreshSources();
+    setStatus(QStringLiteral("书源已保存"));
+    return true;
+}
+
+bool AppController::addSourceFromFields(const QVariantMap &fields)
+{
+    const QVariantMap raw = unflattenSourceFields(fields, QVariantMap());
+    if (raw.value(QStringLiteral("bookSourceUrl")).toString().isEmpty()) {
+        setStatus(QStringLiteral("书源 URL 不能为空"));
+        return false;
+    }
+    const QVariantMap normalized = BookSourceManager::normalize(raw);
+    JsonStore::instance()->addSources(QVector<BookSource>() << BookSource::fromMap(normalized));
+    refreshSources();
+    setStatus(QStringLiteral("书源已新增"));
+    return true;
+}
+
+QString AppController::applyTitleRules(const QString &title, const QString &sourceUrl) const
+{
+    return m_readConfig->convertText(
+        applyReplaceRules(title, ReplaceRuleStore::instance()->rules(), true, sourceUrl));
+}
+
+void AppController::appendSourceDebug(const QString &line)
+{
+    m_sourceDebugText += line + QLatin1Char('\n');
+    emit sourceDebugChanged();
+}
+
+void AppController::debugSource(int row, const QString &key)
+{
+    const QVector<BookSource> &sources = JsonStore::instance()->sources();
+    if (row < 0 || row >= sources.size()) {
+        setStatus(QStringLiteral("书源不存在"));
+        return;
+    }
+    const BookSource source = sources.at(row);
+    const QString word = key.trimmed().isEmpty() ? QStringLiteral("测试") : key.trimmed();
+    m_sourceDebugging = true;
+    m_sourceDebugText = QStringLiteral("书源：%1\n").arg(source.name());
+    appendSourceDebug(QStringLiteral("搜索关键字：%1").arg(word));
+
+    RuleEngine::Context base;
+    base.source = source.raw;
+    base.baseUrl = source.url();
+    base.vars.insert(QStringLiteral("searchKey"), word);
+    base.vars.insert(QStringLiteral("page"), 1);
+    QString searchUrl = RuleEngine::fillTemplate(source.searchUrl(), base).trimmed();
+    if (searchUrl.isEmpty()) {
+        appendSourceDebug(QStringLiteral("✗ 未配置搜索地址 searchUrl"));
+        m_sourceDebugging = false;
+        emit sourceDebugChanged();
+        return;
+    }
+    if (!searchUrl.startsWith(QStringLiteral("@js"))
+        && !searchUrl.startsWith(QStringLiteral("{{"))
+        && !searchUrl.startsWith(QStringLiteral("data:"))
+        && !searchUrl.contains(QStringLiteral("://"))) {
+        searchUrl = HttpClient::absoluteUrl(source.url(), searchUrl);
+    }
+    appendSourceDebug(QStringLiteral("① 搜索地址：%1").arg(searchUrl));
+
+    RequestSpec spec = HttpClient::parseSpec(searchUrl, HttpClient::headersFromJson(source.header()));
+    spec.body = RuleEngine::fillTemplate(QString::fromUtf8(spec.body), base).toUtf8();
+    QPointer<AppController> self(this);
+    HttpClient::instance()->requestAsync(spec, [self, source, word, searchUrl](
+            const QByteArray &data, const QString &error, int status) {
+        if (!self)
+            return;
+        if (!error.isEmpty() || status < 200 || status >= 300) {
+            self->appendSourceDebug(QStringLiteral("✗ 搜索请求失败：%1")
+                                        .arg(error.isEmpty() ? QString::number(status) : error));
+            self->m_sourceDebugging = false;
+            emit self->sourceDebugChanged();
+            return;
+        }
+        const QString html = QString::fromUtf8(data);
+        self->appendSourceDebug(QStringLiteral("② 搜索页返回 %1 字节").arg(html.size()));
+        const QVariantMap rules = source.rule(QStringLiteral("Search"));
+        RuleEngine::Context ctx;
+        ctx.content = html;
+        ctx.baseUrl = searchUrl;
+        ctx.source = source.raw;
+        ctx.vars.insert(QStringLiteral("searchKey"), word);
+        ctx.vars.insert(QStringLiteral("page"), 1);
+        const QVariantList items = RuleEngine::evalElements(
+            rules.value(QStringLiteral("bookList")).toString(), ctx);
+        self->appendSourceDebug(QStringLiteral("   搜索结果：%1 条").arg(items.size()));
+        if (items.isEmpty()) {
+            self->appendSourceDebug(QStringLiteral("✗ 搜索列表规则未命中"));
+            self->m_sourceDebugging = false;
+            emit self->sourceDebugChanged();
+            return;
+        }
+        const QVariant item = items.first();
+        const QString name = RuleEngine::evalOn(
+            rules.value(QStringLiteral("name")).toString(), item, ctx);
+        const QString author = RuleEngine::evalOn(
+            rules.value(QStringLiteral("author")).toString(), item, ctx);
+        const QString rawUrl = RuleEngine::evalOn(
+            rules.value(QStringLiteral("bookUrl")).toString(), item, ctx);
+        const QString bookUrl = HttpClient::absoluteUrl(source.url(), rawUrl);
+        self->appendSourceDebug(QStringLiteral("   首个结果：%1 / %2").arg(name, author));
+        self->appendSourceDebug(QStringLiteral("   详情地址：%1").arg(bookUrl));
+        if (bookUrl.isEmpty()) {
+            self->appendSourceDebug(QStringLiteral("✗ 详情地址为空"));
+            self->m_sourceDebugging = false;
+            emit self->sourceDebugChanged();
+            return;
+        }
+        Book book;
+        book.url = bookUrl;
+        book.tocUrl = bookUrl;
+        book.name = name;
+        book.author = author;
+        book.origin = source.url();
+        book.originName = source.name();
+        RequestSpec tocSpec = HttpClient::parseSpec(
+            bookUrl, HttpClient::headersFromJson(source.header()));
+        HttpClient::instance()->requestAsync(tocSpec, [self, source, book](
+                const QByteArray &tocData, const QString &tocError, int tocStatus) {
+            if (!self)
+                return;
+            if (!tocError.isEmpty() || tocStatus < 200 || tocStatus >= 300) {
+                self->appendSourceDebug(QStringLiteral("✗ 目录请求失败：%1")
+                                            .arg(tocError.isEmpty() ? QString::number(tocStatus)
+                                                                    : tocError));
+                self->m_sourceDebugging = false;
+                emit self->sourceDebugChanged();
+                return;
+            }
+            self->appendSourceDebug(QStringLiteral("③ 目录页返回 %1 字节").arg(tocData.size()));
+            RuleEngine::Context tc;
+            tc.content = QString::fromUtf8(tocData);
+            tc.baseUrl = book.tocUrl;
+            tc.source = source.raw;
+            tc.book = book.toMap();
+            const QVariantMap tocRules = source.rule(QStringLiteral("Toc"));
+            const QVariantList chapters = RuleEngine::evalElements(
+                tocRules.value(QStringLiteral("chapterList")).toString(), tc);
+            self->appendSourceDebug(QStringLiteral("   章节数：%1").arg(chapters.size()));
+            if (chapters.isEmpty()) {
+                self->appendSourceDebug(QStringLiteral("✗ 目录规则未解析出章节"));
+                self->m_sourceDebugging = false;
+                emit self->sourceDebugChanged();
+                return;
+            }
+            const QVariant firstChapter = chapters.first();
+            const QString chapterTitle = RuleEngine::evalOn(
+                tocRules.value(QStringLiteral("chapterName")).toString(), firstChapter, tc);
+            const QString rawChapterUrl = RuleEngine::evalOn(
+                tocRules.value(QStringLiteral("chapterUrl")).toString(), firstChapter, tc);
+            const QString chapterUrl = HttpClient::absoluteUrl(tc.baseUrl, rawChapterUrl);
+            self->appendSourceDebug(QStringLiteral("   第一章：%1").arg(chapterTitle));
+            self->appendSourceDebug(QStringLiteral("   地址：%1").arg(chapterUrl));
+            if (chapterUrl.isEmpty()) {
+                self->appendSourceDebug(QStringLiteral("✗ 章节地址为空"));
+                self->m_sourceDebugging = false;
+                emit self->sourceDebugChanged();
+                return;
+            }
+            Chapter chapter;
+            chapter.url = chapterUrl;
+            chapter.title = chapterTitle;
+            chapter.bookUrl = book.url;
+            RequestSpec contentSpec = HttpClient::parseSpec(
+                chapterUrl, HttpClient::headersFromJson(source.header()));
+            HttpClient::instance()->requestAsync(contentSpec, [self, source, book, chapter](
+                    const QByteArray &contentData, const QString &contentError, int contentStatus) {
+                if (!self)
+                    return;
+                if (!contentError.isEmpty() || contentStatus < 200 || contentStatus >= 300) {
+                    self->appendSourceDebug(QStringLiteral("✗ 正文请求失败：%1")
+                                                .arg(contentError.isEmpty()
+                                                         ? QString::number(contentStatus)
+                                                         : contentError));
+                    self->m_sourceDebugging = false;
+                    emit self->sourceDebugChanged();
+                    return;
+                }
+                self->appendSourceDebug(QStringLiteral("④ 正文页返回 %1 字节").arg(contentData.size()));
+                const QString text = self->extractContent(source, book, chapter, contentData);
+                self->appendSourceDebug(QStringLiteral("   正文长度：%1 字").arg(text.size()));
+                self->appendSourceDebug(QStringLiteral("   预览：%1")
+                                            .arg(text.left(160).simplified()));
+                self->m_sourceDebugging = false;
+                emit self->sourceDebugChanged();
+            });
+        });
+    });
+}
+
+QString AppController::applyContentRules(const QString &text, const QString &sourceUrl) const
+{
+    return m_readConfig->convertText(
+        applyReplaceRules(text, ReplaceRuleStore::instance()->rules(), false, sourceUrl));
+}
+
+void AppController::refreshReplaceRules()
+{
+    m_replaceRules.refresh();
+    if (!m_rawContent.isEmpty())
+        m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
+    emit readerChanged();
+}
+
+void AppController::refreshReadingContent()
+{
+    if (m_rawContent.isEmpty())
+        return;
+    m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
+    emit readerChanged();
+}
+
+QVariantMap AppController::replaceRuleAt(int row) const
+{
+    return m_replaceRules.get(row);
+}
+
+void AppController::addReplaceRule(const QVariantMap &fields)
+{
+    ReplaceRule r = ReplaceRule::fromMap(fields);
+    if (r.id.isEmpty())
+        r.id = QString::number(QDateTime::currentMSecsSinceEpoch());
+    if (r.name.isEmpty())
+        r.name = QStringLiteral("未命名规则");
+    if (!r.isValid()) {
+        setStatus(QStringLiteral("正则表达式无效，规则未保存"));
+        return;
+    }
+    ReplaceRuleStore::instance()->add(r);
+    refreshReplaceRules();
+    setStatus(QStringLiteral("替换规则已添加"));
+}
+
+void AppController::updateReplaceRule(int row, const QVariantMap &fields)
+{
+    ReplaceRule r = ReplaceRule::fromMap(fields);
+    const QVariantMap old = m_replaceRules.get(row);
+    if (r.id.isEmpty())
+        r.id = old.value(QStringLiteral("id")).toString();
+    if (!r.isValid()) {
+        setStatus(QStringLiteral("正则表达式无效，规则未保存"));
+        return;
+    }
+    ReplaceRuleStore::instance()->update(row, r);
+    refreshReplaceRules();
+    setStatus(QStringLiteral("替换规则已保存"));
+}
+
+void AppController::removeReplaceRule(int row)
+{
+    ReplaceRuleStore::instance()->remove(row);
+    refreshReplaceRules();
+    setStatus(QStringLiteral("替换规则已删除"));
+}
+
+void AppController::setReplaceRuleEnabled(int row, bool enabled)
+{
+    QVariantMap r = m_replaceRules.get(row);
+    if (r.isEmpty())
+        return;
+    r.insert(QStringLiteral("isEnabled"), enabled);
+    ReplaceRuleStore::instance()->update(row, ReplaceRule::fromMap(r));
+    refreshReplaceRules();
+}
+
+QString AppController::previewReplace(const QString &text, const QString &pattern,
+                                      const QString &replacement, bool isRegex)
+{
+    return previewReplaceRule(text, pattern, replacement, isRegex);
+}
+
+void AppController::importReplaceRulesFromText(const QString &text)
+{
+    const QJsonDocument doc = QJsonDocument::fromJson(text.trimmed().toUtf8());
+    QJsonArray arr;
+    if (doc.isArray())
+        arr = doc.array();
+    else if (doc.isObject())
+        arr = doc.object().value(QStringLiteral("replaceRules")).toArray();
+    if (arr.isEmpty()) {
+        // JSON Lines：逐行解析
+        for (const QString &line : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+            const QJsonDocument one = QJsonDocument::fromJson(line.trimmed().toUtf8());
+            if (one.isObject())
+                arr.append(one.object());
+        }
+    }
+    QVector<ReplaceRule> incoming;
+    for (const QJsonValue &v : arr) {
+        const ReplaceRule r = ReplaceRule::fromMap(v.toObject().toVariantMap());
+        if (r.isValid())
+            incoming << r;
+    }
+    if (incoming.isEmpty()) {
+        setStatus(QStringLiteral("未识别到替换规则"));
+        return;
+    }
+    QVector<ReplaceRule> all = ReplaceRuleStore::instance()->rules();
+    for (const ReplaceRule &r : incoming) {
+        bool found = false;
+        for (ReplaceRule &old : all) {
+            if (!r.id.isEmpty() && old.id == r.id) {
+                old = r;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            all << r;
+    }
+    ReplaceRuleStore::instance()->setRules(all);
+    refreshReplaceRules();
+    setStatus(QStringLiteral("已导入 %1 条替换规则").arg(incoming.size()));
+}
+
+QString AppController::exportReplaceRulesJson() const
+{
+    QJsonArray arr;
+    const QVector<ReplaceRule> &rules = ReplaceRuleStore::instance()->rules();
+    for (const ReplaceRule &r : rules)
+        arr.append(QJsonObject::fromVariantMap(r.toMap()));
+    return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+}
+
+void AppController::clearSearch()
+{
+    m_searchBooks.clear();
+    m_search.setBooks(m_searchBooks);
+    setStatus(QString());
+}
+
+QVariantMap AppController::searchBookAt(int row) const
+{
+    return m_search.get(row);
+}
+
+void AppController::addSearchBookToShelf(int row)
+{
+    if (row < 0 || row >= m_searchBooks.size())
+        return;
+    Book book = m_searchBooks.at(row);
+    book.inShelf = true;
+    if (book.durChapterTime == 0)
+        book.durChapterTime = QDateTime::currentMSecsSinceEpoch();
+    JsonStore::instance()->upsertBook(book);
+    m_searchBooks[row].inShelf = true;
+    m_search.setBooks(m_searchBooks);
+    refreshShelf();
+    setStatus(QStringLiteral("已加入书架：%1").arg(book.name));
+}
+
+QVariantMap AppController::shelfBookAt(int row) const
+{
+    return m_shelf.get(row);
+}
+
+void AppController::removeBook(const QString &url)
+{
+    JsonStore::instance()->removeBook(url);
+    refreshShelf();
+    setStatus(QStringLiteral("已从书架移除"));
+}
+
+QVariantMap AppController::bookInfo(const QString &url) const
+{
+    QVariantMap m;
+    const Book *p = nullptr;
+    for (const Book &b : JsonStore::instance()->books()) {
+        if (b.url == url) { p = &b; break; }
+    }
+    if (!p)
+        return m;
+    m.insert(QStringLiteral("url"), p->url);
+    m.insert(QStringLiteral("name"), p->name);
+    m.insert(QStringLiteral("author"), p->author);
+    m.insert(QStringLiteral("coverUrl"), p->displayCover());
+    m.insert(QStringLiteral("intro"), p->displayIntro());
+    m.insert(QStringLiteral("origin"), p->origin);
+    m.insert(QStringLiteral("originName"), p->originName);
+    m.insert(QStringLiteral("kind"), p->kind);
+    m.insert(QStringLiteral("latest"), p->latestChapterTitle);
+    m.insert(QStringLiteral("group"), groupName(p->group));
+    m.insert(QStringLiteral("totalChapterNum"), p->totalChapterNum);
+    m.insert(QStringLiteral("durChapterIndex"), p->durChapterIndex);
+    return m;
+}
+
+bool AppController::saveBookInfo(const QString &url, const QVariantMap &fields)
+{
+    Book *p = JsonStore::instance()->findBook(url);
+    if (!p)
+        return false;
+    const QString name = fields.value(QStringLiteral("name")).toString().trimmed();
+    if (!name.isEmpty())
+        p->name = name;
+    if (fields.contains(QStringLiteral("author")))
+        p->author = fields.value(QStringLiteral("author")).toString().trimmed();
+    if (fields.contains(QStringLiteral("coverUrl")))
+        p->customCoverUrl = fields.value(QStringLiteral("coverUrl")).toString().trimmed();
+    if (fields.contains(QStringLiteral("intro")))
+        p->customIntro = fields.value(QStringLiteral("intro")).toString().trimmed();
+    if (fields.contains(QStringLiteral("group")))
+        p->group = ensureGroupIndex(fields.value(QStringLiteral("group")).toString());
+    JsonStore::instance()->saveBooks();
+    if (m_currentBook.url == url) {
+        m_currentBook.name = p->name;
+        m_currentBook.author = p->author;
+        m_currentBook.customCoverUrl = p->customCoverUrl;
+        m_currentBook.customIntro = p->customIntro;
+        emit readerChanged();
+    }
+    refreshShelf();
+    setStatus(QStringLiteral("已保存书籍信息"));
+    return true;
+}
+
+void AppController::deleteBook(const QString &url)
+{
+    QDir(Settings::cacheDir(cacheKey(url))).removeRecursively();
+    JsonStore::instance()->removeBook(url);
+    if (m_currentBook.url == url) {
+        m_currentBook = Book();
+        m_chaptersList.clear();
+        m_chapters.setChapters(m_chaptersList);
+    }
+    refreshShelf();
+    setStatus(QStringLiteral("已删除书籍"));
+}
+
+static QString formatBytes(qint64 bytes)
+{
+    if (bytes >= 1024LL * 1024LL)
+        return QString::number(bytes / 1024.0 / 1024.0, 'f', 1) + QStringLiteral(" MB");
+    if (bytes >= 1024)
+        return QString::number(bytes / 1024.0, 'f', 1) + QStringLiteral(" KB");
+    return QString::number(bytes) + QStringLiteral(" B");
+}
+
+void AppController::refreshCacheStats()
+{
+    m_cacheBooks.clear();
+    qint64 total = 0;
+    for (const Book &b : JsonStore::instance()->books()) {
+        const QDir dir(Settings::cacheDir(cacheKey(b.url)));
+        const QStringList files = dir.entryList({QStringLiteral("*.txt")}, QDir::Files);
+        if (files.isEmpty())
+            continue;
+        qint64 bytes = 0;
+        for (const QString &f : files)
+            bytes += QFileInfo(dir.filePath(f)).size();
+        total += bytes;
+        QVariantMap m;
+        m.insert(QStringLiteral("url"), b.url);
+        m.insert(QStringLiteral("name"), b.name);
+        m.insert(QStringLiteral("chapters"), files.size());
+        m.insert(QStringLiteral("sizeText"), formatBytes(bytes));
+        m_cacheBooks << m;
+    }
+    m_cacheTotalText = formatBytes(total);
+    emit cacheChanged();
+}
+
+void AppController::clearBookCache(const QString &url)
+{
+    QDir(Settings::cacheDir(cacheKey(url))).removeRecursively();
+    refreshCacheStats();
+    setStatus(QStringLiteral("已清除该书缓存"));
+}
+
+void AppController::clearAllCache()
+{
+    for (const Book &b : JsonStore::instance()->books())
+        QDir(Settings::cacheDir(cacheKey(b.url))).removeRecursively();
+    refreshCacheStats();
+    setStatus(QStringLiteral("已清除全部阅读缓存"));
+}
+
+QVariantList AppController::readingStats() const
+{
+    QVector<ReadingStat> list = JsonStore::instance()->readStats();
+    std::sort(list.begin(), list.end(), [](const ReadingStat &a, const ReadingStat &b) {
+        return a.lastRead > b.lastRead;
+    });
+    QVariantList out;
+    for (const ReadingStat &s : list) {
+        QVariantMap m;
+        m.insert(QStringLiteral("url"), s.url);
+        m.insert(QStringLiteral("name"), s.name);
+        m.insert(QStringLiteral("seconds"), s.seconds);
+        m.insert(QStringLiteral("lastRead"), s.lastRead);
+        out << m;
+    }
+    return out;
+}
+
+void AppController::beginReading()
+{
+    endReading();
+    if (m_currentBook.url.isEmpty())
+        return;
+    m_readingBookUrl = m_currentBook.url;
+    m_readingBookName = m_currentBook.name;
+    m_readingTimer.start();
+}
+
+void AppController::endReading()
+{
+    if (!m_readingTimer.isValid())
+        return;
+    const qint64 secs = m_readingTimer.elapsed() / 1000;
+    m_readingTimer.invalidate();
+    if (secs <= 0)
+        return;
+    JsonStore::instance()->addReadTime(m_readingBookUrl, m_readingBookName, secs);
+    emit readingStatsChanged();
+}
+
+void AppController::clearReadingStats()
+{
+    JsonStore::instance()->clearReadStats();
+    emit readingStatsChanged();
+    setStatus(QStringLiteral("已清空阅读记录"));
+}
+
+QString AppController::backupData()
+{
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("createdAt"), QDateTime::currentDateTime().toString(Qt::ISODate));
+
+    QJsonArray books;
+    for (const Book &b : JsonStore::instance()->books())
+        books.append(QJsonObject::fromVariantMap(b.toMap()));
+    root.insert(QStringLiteral("books"), books);
+
+    QJsonArray sources;
+    for (const BookSource &s : JsonStore::instance()->sources())
+        sources.append(QJsonObject::fromVariantMap(s.raw));
+    root.insert(QStringLiteral("sources"), sources);
+
+    QJsonArray rssSources;
+    for (const RssSource &s : JsonStore::instance()->rssSources())
+        rssSources.append(QJsonObject::fromVariantMap(s.raw));
+    root.insert(QStringLiteral("rssSources"), rssSources);
+
+    QJsonArray rssArticles;
+    for (const RssArticle &a : JsonStore::instance()->rssArticles())
+        rssArticles.append(QJsonObject::fromVariantMap(a.toMap()));
+    root.insert(QStringLiteral("rssArticles"), rssArticles);
+
+    QJsonArray rules;
+    for (const ReplaceRule &r : ReplaceRuleStore::instance()->rules())
+        rules.append(QJsonObject::fromVariantMap(r.toMap()));
+    root.insert(QStringLiteral("replaceRules"), rules);
+
+    QJsonArray stats;
+    for (const ReadingStat &s : JsonStore::instance()->readStats())
+        stats.append(QJsonObject::fromVariantMap(s.toMap()));
+    root.insert(QStringLiteral("readStats"), stats);
+
+    QJsonArray history;
+    for (const QString &h : JsonStore::instance()->searchHistory())
+        history.append(h);
+    root.insert(QStringLiteral("searchHistory"), history);
+
+    QJsonObject settings;
+    const QStringList keys = {
+        QStringLiteral("fontSize"), QStringLiteral("lineHeight"),
+        QStringLiteral("paragraphIndent"), QStringLiteral("brightness"),
+        QStringLiteral("theme"), QStringLiteral("shelfSort"), QStringLiteral("shelfGrid"),
+        QStringLiteral("bookGroups"), QStringLiteral("localTocRegex"), QStringLiteral("rssSort")
+    };
+    for (const QString &k : keys)
+        settings.insert(k, QJsonValue::fromVariant(Settings::store()->value(k)));
+    root.insert(QStringLiteral("settings"), settings);
+
+    const QString dir = Settings::filePath(QStringLiteral("backups"));
+    QDir().mkpath(dir);
+    const QString path = dir + QStringLiteral("/furui-backup.json");
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        setStatus(QStringLiteral("备份失败：无法写入文件"));
+        return QString();
+    }
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    f.close();
+    setStatus(QStringLiteral("已备份到：") + path);
+    return path;
+}
+
+bool AppController::restoreBackup()
+{
+    const QString path = Settings::filePath(QStringLiteral("backups"))
+                         + QStringLiteral("/furui-backup.json");
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        setStatus(QStringLiteral("没有找到备份文件"));
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject()) {
+        setStatus(QStringLiteral("备份文件格式无效"));
+        return false;
+    }
+    const QJsonObject root = doc.object();
+    QVector<Book> books;
+    for (const QJsonValue &v : root.value(QStringLiteral("books")).toArray())
+        books << Book::fromMap(v.toObject().toVariantMap());
+    QVector<BookSource> sources;
+    for (const QJsonValue &v : root.value(QStringLiteral("sources")).toArray())
+        sources << BookSource::fromMap(v.toObject().toVariantMap());
+    QVector<RssSource> rssSources;
+    for (const QJsonValue &v : root.value(QStringLiteral("rssSources")).toArray())
+        rssSources << RssSource::fromMap(v.toObject().toVariantMap());
+    QVector<RssArticle> rssArticles;
+    for (const QJsonValue &v : root.value(QStringLiteral("rssArticles")).toArray())
+        rssArticles << RssArticle::fromMap(v.toObject().toVariantMap());
+    QVector<ReplaceRule> rules;
+    for (const QJsonValue &v : root.value(QStringLiteral("replaceRules")).toArray())
+        rules << ReplaceRule::fromMap(v.toObject().toVariantMap());
+    QVector<ReadingStat> stats;
+    for (const QJsonValue &v : root.value(QStringLiteral("readStats")).toArray())
+        stats << ReadingStat::fromMap(v.toObject().toVariantMap());
+    QStringList history;
+    for (const QJsonValue &v : root.value(QStringLiteral("searchHistory")).toArray())
+        history << v.toString();
+
+    JsonStore::instance()->replaceBooks(books);
+    JsonStore::instance()->replaceSources(sources);
+    JsonStore::instance()->replaceRss(rssSources, rssArticles);
+    JsonStore::instance()->replaceReadStats(stats);
+    JsonStore::instance()->replaceSearchHistory(history);
+    ReplaceRuleStore::instance()->setRules(rules);
+
+    const QJsonObject settings = root.value(QStringLiteral("settings")).toObject();
+    for (auto it = settings.begin(); it != settings.end(); ++it)
+        Settings::setValue(it.key(), it.value().toVariant());
+
+    m_fontSize = Settings::integer(QStringLiteral("fontSize"), 22);
+    m_lineHeight = Settings::store()->value(QStringLiteral("lineHeight"), 1.7).toDouble();
+    m_paragraphIndent = Settings::integer(QStringLiteral("paragraphIndent"), 0);
+    m_brightness = Settings::integer(QStringLiteral("brightness"), 100);
+    m_theme = Settings::string(QStringLiteral("theme"), QStringLiteral("paper"));
+    m_shelfSort = Settings::string(QStringLiteral("shelfSort"), QStringLiteral("recent"));
+    m_shelfGrid = Settings::boolean(QStringLiteral("shelfGrid"), true);
+    m_rssSort = Settings::string(QStringLiteral("rssSort"), QStringLiteral("custom"));
+
+    refreshShelf();
+    refreshSources();
+    refreshRssSources();
+    loadRssStarred();
+    refreshReplaceRules();
+    refreshCacheStats();
+    emit readingStatsChanged();
+    emit searchHistoryChanged();
+    emit bookGroupsChanged();
+    emit readerChanged();
+    setStatus(QStringLiteral("已从备份恢复数据"));
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// RSS 订阅（对应 legado RssFragment / RssArticleList / RssRead）
+// ---------------------------------------------------------------------------
+void AppController::refreshRssSources()
+{
+    m_rssSources.clear();
+    const QVector<RssArticle> &all = JsonStore::instance()->rssArticles();
+    QVector<RssSource> sources = JsonStore::instance()->rssSources();
+    if (m_rssSort == QStringLiteral("name")) {
+        std::stable_sort(sources.begin(), sources.end(), [](const RssSource &a, const RssSource &b) {
+            return a.name().localeAwareCompare(b.name()) < 0;
+        });
+    } else if (m_rssSort == QStringLiteral("group")) {
+        std::stable_sort(sources.begin(), sources.end(), [](const RssSource &a, const RssSource &b) {
+            return a.group().localeAwareCompare(b.group()) < 0;
+        });
+    }
+    for (const RssSource &s : sources) {
+        int unread = 0;
+        int total = 0;
+        for (const RssArticle &a : all) {
+            if (a.origin != s.url())
+                continue;
+            ++total;
+            if (!a.read)
+                ++unread;
+        }
+        QVariantMap m;
+        m.insert(QStringLiteral("url"), s.url());
+        m.insert(QStringLiteral("name"), s.name());
+        m.insert(QStringLiteral("group"), s.group());
+        m.insert(QStringLiteral("enabled"), s.enabled());
+        m.insert(QStringLiteral("unread"), unread);
+        m.insert(QStringLiteral("total"), total);
+        m_rssSources.append(m);
+    }
+    emit rssSourcesChanged();
+}
+
+void AppController::setRssSort(const QString &sort)
+{
+    if (m_rssSort == sort)
+        return;
+    m_rssSort = sort;
+    refreshRssSources();
+}
+
+void AppController::loadRssStarred()
+{
+    m_rssStarred.clear();
+    for (const RssArticle &a : JsonStore::instance()->rssArticles()) {
+        if (!a.starred)
+            continue;
+        QVariantMap m = a.toMap();
+        QString sourceName;
+        for (const RssSource &s : JsonStore::instance()->rssSources()) {
+            if (s.url() == a.origin) {
+                sourceName = s.name();
+                break;
+            }
+        }
+        m.insert(QStringLiteral("sourceName"), sourceName);
+        m_rssStarred.append(m);
+    }
+    emit rssStarredChanged();
+}
+
+void AppController::loadRssArticles()
+{
+    m_rssArticles.clear();
+    QString sourceName;
+    for (const RssSource &s : JsonStore::instance()->rssSources()) {
+        if (s.url() == m_rssSourceUrl) {
+            sourceName = s.name();
+            break;
+        }
+    }
+    for (const RssArticle &a : JsonStore::instance()->rssArticles()) {
+        if (a.origin != m_rssSourceUrl)
+            continue;
+        QVariantMap m = a.toMap();
+        m.insert(QStringLiteral("sourceName"), sourceName);
+        m_rssArticles.append(m);
+    }
+    emit rssChanged();
+}
+
+void AppController::importRssSourcesFromText(const QString &text)
+{
+    QJsonParseError perr;
+    const QJsonDocument doc = QJsonDocument::fromJson(text.toUtf8(), &perr);
+    QJsonArray arr;
+    if (doc.isArray())
+        arr = doc.array();
+    else if (doc.isObject())
+        arr.append(doc.object());
+    QVector<RssSource> list;
+    for (const QJsonValue &v : arr) {
+        const QVariantMap m = v.toObject().toVariantMap();
+        if (!m.value(QStringLiteral("sourceUrl")).toString().isEmpty())
+            list.append(RssSource::fromMap(m));
+    }
+    if (list.isEmpty()) {
+        m_rssMessage = QStringLiteral("导入失败：不是有效的 RSS 源 JSON");
+        setStatus(m_rssMessage);
+        emit rssChanged();
+        return;
+    }
+    JsonStore::instance()->addRssSources(list);
+    refreshRssSources();
+    m_rssMessage = QStringLiteral("已导入 %1 个订阅源").arg(list.size());
+    setStatus(m_rssMessage);
+    emit rssChanged();
+}
+
+void AppController::importRssSourcesFromUrl(const QString &url)
+{
+    if (url.trimmed().isEmpty())
+        return;
+    m_rssMessage = QStringLiteral("正在下载订阅源…");
+    setStatus(m_rssMessage);
+    emit rssChanged();
+    QPointer<AppController> self(this);
+    HttpClient::instance()->getAsync(url, QVariantMap(), [self](const QByteArray &data,
+                                                               const QString &error, int status) {
+        if (!self)
+            return;
+        if (!error.isEmpty() || status < 200 || status >= 300) {
+            self->m_rssMessage = QStringLiteral("订阅源下载失败：")
+                + (error.isEmpty() ? QString::number(status) : error);
+            self->setStatus(self->m_rssMessage);
+            emit self->rssChanged();
+            return;
+        }
+        self->importRssSourcesFromText(QString::fromUtf8(data));
+    }, 30000);
+}
+
+void AppController::removeRssSource(const QString &url)
+{
+    JsonStore::instance()->removeRssSource(url);
+    if (m_rssSourceUrl == url) {
+        m_rssSourceUrl.clear();
+        m_rssArticles.clear();
+    }
+    refreshRssSources();
+    emit rssChanged();
+}
+
+void AppController::setRssSourceEnabled(const QString &url, bool enabled)
+{
+    JsonStore::instance()->setRssSourceEnabled(url, enabled);
+    refreshRssSources();
+}
+
+void AppController::openRssSource(const QString &url)
+{
+    m_rssSourceUrl = url;
+    loadRssArticles();
+}
+
+void AppController::refreshRssSource()
+{
+    RssSource source;
+    for (const RssSource &s : JsonStore::instance()->rssSources()) {
+        if (s.url() == m_rssSourceUrl) {
+            source = s;
+            break;
+        }
+    }
+    if (source.url().isEmpty()) {
+        m_rssMessage = QStringLiteral("请先选择订阅源");
+        emit rssChanged();
+        return;
+    }
+    QString raw = source.sortUrl();
+    if (raw.isEmpty())
+        raw = source.singleUrl();
+    if (raw.isEmpty())
+        raw = source.url();
+    RuleEngine::Context ctx;
+    ctx.source = source.raw;
+    ctx.baseUrl = source.url();
+    const QString filled = RuleEngine::fillTemplate(raw, ctx);
+    RequestSpec spec = HttpClient::parseSpec(filled, HttpClient::headersFromJson(source.header()));
+    m_rssLoading = true;
+    m_rssMessage = QStringLiteral("正在刷新…");
+    emit rssChanged();
+    QPointer<AppController> self(this);
+    const RssSource src = source;
+    HttpClient::instance()->requestAsync(spec, [self, src, filled](const QByteArray &data,
+                                                                   const QString &error, int status) {
+        if (!self)
+            return;
+        self->m_rssLoading = false;
+        if (!error.isEmpty() || status < 200 || status >= 300) {
+            self->m_rssMessage = QStringLiteral("订阅刷新失败：")
+                + (error.isEmpty() ? QString::number(status) : error);
+            self->setStatus(self->m_rssMessage);
+            emit self->rssChanged();
+            return;
+        }
+        self->parseRssFeed(src, QString::fromUtf8(data), filled);
+    }, 30000);
+}
+
+void AppController::parseRssFeed(const RssSource &source, const QString &body,
+                                 const QString &baseUrl)
+{
+    RuleEngine::Context ctx;
+    ctx.content = body;
+    ctx.baseUrl = baseUrl;
+    ctx.source = source.raw;
+    QString listRule = source.rule(QStringLiteral("Articles"));
+    if (listRule.isEmpty()) {
+        if (body.contains(QStringLiteral("<entry")) && !body.contains(QStringLiteral("<item")))
+            listRule = QStringLiteral("entry");
+        else
+            listRule = QStringLiteral("item");
+    }
+    QVariantList items = RuleEngine::evalElements(listRule, ctx);
+    if (items.isEmpty() && listRule == QStringLiteral("item"))
+        items = RuleEngine::evalElements(QStringLiteral("entry"), ctx);
+
+    int before = 0;
+    for (const RssArticle &a : JsonStore::instance()->rssArticles()) {
+        if (a.origin == source.url())
+            ++before;
+    }
+    QString titleRule = source.rule(QStringLiteral("Title"));
+    if (titleRule.isEmpty()) titleRule = QStringLiteral("title");
+    QString linkRule = source.rule(QStringLiteral("Link"));
+    QString dateRule = source.rule(QStringLiteral("PubDate"));
+    if (dateRule.isEmpty()) dateRule = QStringLiteral("pubDate");
+    QString descRule = source.rule(QStringLiteral("Description"));
+    if (descRule.isEmpty()) descRule = QStringLiteral("description");
+    QString imageRule = source.rule(QStringLiteral("Image"));
+    const QString contentRule = source.rule(QStringLiteral("Content"));
+
+    QVector<RssArticle> parsed;
+    for (const QVariant &item : items) {
+        RssArticle a;
+        a.origin = source.url();
+        a.sort = source.group();
+        a.title = RuleEngine::evalOn(titleRule, item, ctx);
+        if (a.title.isEmpty())
+            continue;
+        if (linkRule.isEmpty()) {
+            a.link = RuleEngine::evalOn(QStringLiteral("link@href"), item, ctx);
+            if (a.link.isEmpty())
+                a.link = RuleEngine::evalOn(QStringLiteral("link"), item, ctx);
+        } else {
+            a.link = RuleEngine::evalOn(linkRule, item, ctx);
+        }
+        a.link = HttpClient::absoluteUrl(baseUrl, a.link);
+        a.pubDate = RuleEngine::evalOn(dateRule, item, ctx);
+        if (a.pubDate.isEmpty())
+            a.pubDate = RuleEngine::evalOn(QStringLiteral("updated"), item, ctx);
+        a.image = RuleEngine::evalOn(imageRule, item, ctx);
+        a.content = RuleEngine::evalOn(descRule, item, ctx);
+        // singleUrl=true 表示列表条目已含正文，直接在条目上套内容规则。
+        if (!contentRule.isEmpty()
+            && source.raw.value(QStringLiteral("singleUrl"), false).toBool()) {
+            const QString c = RuleEngine::evalOn(contentRule, item, ctx);
+            if (!c.isEmpty())
+                a.content = c;
+        }
+        parsed.append(a);
+    }
+    // 列表为最新在前；逐条前插需要反转，才能保持阅读器的展示顺序。
+    QVector<RssArticle> reversed;
+    for (int i = parsed.size() - 1; i >= 0; --i)
+        reversed.append(parsed.at(i));
+    JsonStore::instance()->addRssArticles(reversed);
+    refreshRssSources();
+    if (m_rssSourceUrl == source.url())
+        loadRssArticles();
+    int after = 0;
+    for (const RssArticle &a : JsonStore::instance()->rssArticles()) {
+        if (a.origin == source.url())
+            ++after;
+    }
+    m_rssMessage = QStringLiteral("新增 %1 条，共 %2 条").arg(after - before).arg(after);
+    setStatus(m_rssMessage);
+    emit rssChanged();
+}
+
+void AppController::markRssAllRead()
+{
+    if (!m_rssSourceUrl.isEmpty())
+        JsonStore::instance()->markAllRssRead(m_rssSourceUrl, true);
+    refreshRssSources();
+    loadRssArticles();
+}
+
+QVariantMap AppController::rssArticleAt(int row) const
+{
+    if (row < 0 || row >= m_rssArticles.size())
+        return QVariantMap();
+    return m_rssArticles.at(row).toMap();
+}
+
+void AppController::openRssArticle(int row)
+{
+    if (row < 0 || row >= m_rssArticles.size())
+        return;
+    const QVariantMap m = m_rssArticles.at(row).toMap();
+    openRssArticleByKey(m.value(QStringLiteral("origin")).toString(),
+                        m.value(QStringLiteral("link")).toString());
+}
+
+void AppController::openRssArticleByKey(const QString &origin, const QString &link)
+{
+    RssArticle article;
+    for (const RssArticle &a : JsonStore::instance()->rssArticles()) {
+        if (a.origin == origin && a.link == link) {
+            article = a;
+            break;
+        }
+    }
+    if (article.link.isEmpty()) {
+        m_rssArticleContent = QStringLiteral("文章内容为空");
+        emit rssArticleChanged();
+        return;
+    }
+    JsonStore::instance()->setRssRead(origin, link, true);
+    RssSource source;
+    for (const RssSource &s : JsonStore::instance()->rssSources()) {
+        if (s.url() == origin) {
+            source = s;
+            break;
+        }
+    }
+    const QString contentRule = source.rule(QStringLiteral("Content"));
+    QString shown = RuleEngine::htmlToText(article.content);
+    if (!contentRule.isEmpty() && source.singleUrl().isEmpty()) {
+        // 内容规则针对文章详情页；先显示摘要，抓取成功后替换。
+        m_rssArticleContent = shown;
+        emit rssArticleChanged();
+        RuleEngine::Context ctx;
+        ctx.source = source.raw;
+        ctx.baseUrl = article.link;
+        RequestSpec spec = HttpClient::parseSpec(
+            article.link, HttpClient::headersFromJson(source.header()));
+        QPointer<AppController> self(this);
+        const QString originCopy = origin;
+        const QString linkCopy = link;
+        HttpClient::instance()->requestAsync(spec, [self, source, ctx, contentRule,
+                                                     originCopy, linkCopy, shown](
+                const QByteArray &data, const QString &error, int status) {
+            if (!self)
+                return;
+            QString text;
+            if (error.isEmpty() && status >= 200 && status < 300) {
+                RuleEngine::Context c = ctx;
+                c.content = QString::fromUtf8(data);
+                QString raw = RuleEngine::evalFirst(contentRule, c);
+                if (!raw.isEmpty())
+                    text = RuleEngine::htmlToText(raw);
+            }
+            if (text.isEmpty())
+                text = shown;
+            JsonStore::instance()->setRssArticleContent(originCopy, linkCopy, text);
+            self->m_rssArticleContent = text;
+            emit self->rssArticleChanged();
+        }, 30000);
+    } else {
+        m_rssArticleContent = shown;
+        emit rssArticleChanged();
+    }
+    refreshRssSources();
+    loadRssArticles();
+    loadRssStarred();
+}
+
+void AppController::openRssStarredArticle(int row)
+{
+    if (row < 0 || row >= m_rssStarred.size())
+        return;
+    const QVariantMap m = m_rssStarred.at(row).toMap();
+    openRssArticleByKey(m.value(QStringLiteral("origin")).toString(),
+                        m.value(QStringLiteral("link")).toString());
+}
+
+void AppController::unstarRssArticle(int row)
+{
+    if (row < 0 || row >= m_rssStarred.size())
+        return;
+    const QVariantMap m = m_rssStarred.at(row).toMap();
+    JsonStore::instance()->setRssStarred(m.value(QStringLiteral("origin")).toString(),
+                                        m.value(QStringLiteral("link")).toString(), false);
+    loadRssStarred();
+    loadRssArticles();
+    setStatus(QStringLiteral("已取消收藏"));
+}
+
+QVariantMap AppController::rssSourceFields(const QString &url) const
+{
+    for (const RssSource &s : JsonStore::instance()->rssSources()) {
+        if (s.url() != url)
+            continue;
+        QVariantMap m;
+        m.insert(QStringLiteral("sourceUrl"), s.url());
+        m.insert(QStringLiteral("sourceName"), s.name());
+        m.insert(QStringLiteral("sourceGroup"), s.group());
+        m.insert(QStringLiteral("enabled"), s.enabled());
+        m.insert(QStringLiteral("header"), s.header());
+        m.insert(QStringLiteral("sortUrl"), s.sortUrl());
+        m.insert(QStringLiteral("singleUrl"), s.raw.value(QStringLiteral("singleUrl"), false));
+        m.insert(QStringLiteral("ruleArticles"), s.rule(QStringLiteral("Articles")));
+        m.insert(QStringLiteral("ruleTitle"), s.rule(QStringLiteral("Title")));
+        m.insert(QStringLiteral("ruleLink"), s.rule(QStringLiteral("Link")));
+        m.insert(QStringLiteral("rulePubDate"), s.rule(QStringLiteral("PubDate")));
+        m.insert(QStringLiteral("ruleDescription"), s.rule(QStringLiteral("Description")));
+        m.insert(QStringLiteral("ruleContent"), s.rule(QStringLiteral("Content")));
+        m.insert(QStringLiteral("ruleImage"), s.rule(QStringLiteral("Image")));
+        return m;
+    }
+    return QVariantMap();
+}
+
+bool AppController::saveRssSourceFields(const QString &url, const QVariantMap &fields)
+{
+    RssSource source;
+    bool found = false;
+    for (const RssSource &s : JsonStore::instance()->rssSources()) {
+        if (s.url() == url) {
+            source = s;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return false;
+    QVariantMap raw = source.raw;
+    const QString newUrl = fields.value(QStringLiteral("sourceUrl")).toString().trimmed();
+    if (!newUrl.isEmpty())
+        raw.insert(QStringLiteral("sourceUrl"), newUrl);
+    raw.insert(QStringLiteral("sourceName"), fields.value(QStringLiteral("sourceName")).toString().trimmed());
+    raw.insert(QStringLiteral("sourceGroup"), fields.value(QStringLiteral("sourceGroup")).toString().trimmed());
+    raw.insert(QStringLiteral("enabled"), fields.value(QStringLiteral("enabled"), true).toBool());
+    raw.insert(QStringLiteral("header"), fields.value(QStringLiteral("header")).toString());
+    raw.insert(QStringLiteral("sortUrl"), fields.value(QStringLiteral("sortUrl")).toString());
+    raw.insert(QStringLiteral("singleUrl"), fields.value(QStringLiteral("singleUrl"), false).toBool());
+    raw.insert(QStringLiteral("ruleArticles"), fields.value(QStringLiteral("ruleArticles")).toString());
+    raw.insert(QStringLiteral("ruleTitle"), fields.value(QStringLiteral("ruleTitle")).toString());
+    raw.insert(QStringLiteral("ruleLink"), fields.value(QStringLiteral("ruleLink")).toString());
+    raw.insert(QStringLiteral("rulePubDate"), fields.value(QStringLiteral("rulePubDate")).toString());
+    raw.insert(QStringLiteral("ruleDescription"), fields.value(QStringLiteral("ruleDescription")).toString());
+    raw.insert(QStringLiteral("ruleContent"), fields.value(QStringLiteral("ruleContent")).toString());
+    raw.insert(QStringLiteral("ruleImage"), fields.value(QStringLiteral("ruleImage")).toString());
+    RssSource updated = RssSource::fromMap(raw);
+    if (updated.url() != url)
+        JsonStore::instance()->removeRssSource(url);
+    QVector<RssSource> list;
+    list << updated;
+    JsonStore::instance()->addRssSources(list);
+    refreshRssSources();
+    loadRssStarred();
+    if (m_rssSourceUrl == url)
+        m_rssSourceUrl = updated.url();
+    loadRssArticles();
+    setStatus(QStringLiteral("已保存订阅源"));
+    return true;
+}
+
+void AppController::toggleRssStar(int row)
+{
+    if (row < 0 || row >= m_rssArticles.size())
+        return;
+    const QVariantMap m = m_rssArticles.at(row).toMap();
+    const QString origin = m.value(QStringLiteral("origin")).toString();
+    const QString link = m.value(QStringLiteral("link")).toString();
+    bool starred = false;
+    for (const RssArticle &a : JsonStore::instance()->rssArticles()) {
+        if (a.origin == origin && a.link == link) {
+            starred = a.starred;
+            break;
+        }
+    }
+    JsonStore::instance()->setRssStarred(origin, link, !starred);
+    loadRssArticles();
+    loadRssStarred();
+}
+
+void AppController::topBook(const QString &url)
+{
+    JsonStore::instance()->moveBookToFront(url);
+    refreshShelf();
+    setStatus(QStringLiteral("已置顶"));
+}
+
+void AppController::updateBook(const QString &url)
+{
+    Book *p = JsonStore::instance()->findBook(url);
+    if (!p)
+        return;
+    if (p->origin == QStringLiteral("loc_book")) {
+        setStatus(QStringLiteral("本地书籍无需更新"));
+        return;
+    }
+    m_updateQueue.clear();
+    m_updateQueue << url;
+    m_updateTotal = 1;
+    m_updateDone = 0;
+    m_updateFound = 0;
+    updateNextBook();
+}
+
+void AppController::updateShelf()
+{
+    m_updateQueue.clear();
+    for (const Book &b : JsonStore::instance()->books()) {
+        if (b.origin == QStringLiteral("loc_book"))
+            continue;
+        m_updateQueue << b.url;
+    }
+    if (m_updateQueue.isEmpty()) {
+        setStatus(QStringLiteral("没有可更新的在线书籍"));
+        return;
+    }
+    m_updateTotal = m_updateQueue.size();
+    m_updateDone = 0;
+    m_updateFound = 0;
+    setBusy(true);
+    setStatus(QStringLiteral("更新书架 0/%1…").arg(m_updateTotal));
+    updateNextBook();
+}
+
+// 逐本刷新目录，只更新章节数与最新章节，不打断当前阅读。
+void AppController::updateNextBook()
+{
+    if (m_updateQueue.isEmpty()) {
+        setBusy(false);
+        refreshShelf();
+        setStatus(m_updateTotal <= 1
+                      ? QStringLiteral("更新完成")
+                      : QStringLiteral("更新完成：共 %1 本，%2 本有更新")
+                            .arg(m_updateTotal).arg(m_updateFound));
+        return;
+    }
+    const QString url = m_updateQueue.takeFirst();
+    Book book;
+    if (Book *p = JsonStore::instance()->findBook(url))
+        book = *p;
+    BookSource source;
+    for (const BookSource &s : JsonStore::instance()->sources()) {
+        if (s.url() == book.origin) { source = s; break; }
+    }
+    if (book.url.isEmpty() || source.url().isEmpty()) {
+        ++m_updateDone;
+        updateNextBook();
+        return;
+    }
+    const QString raw = book.tocUrl.isEmpty() ? book.url : book.tocUrl;
+    RuleEngine::Context ctx;
+    ctx.source = source.raw;
+    ctx.book = book.toMap();
+    ctx.baseUrl = raw;
+    ctx.vars.insert(QStringLiteral("bookUrl"), book.url);
+    const QString filled = RuleEngine::fillTemplate(raw, ctx);
+    RequestSpec spec = HttpClient::parseSpec(filled, HttpClient::headersFromJson(source.header()));
+    spec.body = RuleEngine::fillTemplate(QString::fromUtf8(spec.body), ctx).toUtf8();
+
+    QPointer<AppController> self(this);
+    const QString bookUrl = book.url;
+    HttpClient::instance()->requestAsync(spec, [self, book, source, bookUrl, filled](
+            const QByteArray &data, const QString &error, int status) {
+        if (!self)
+            return;
+        ++self->m_updateDone;
+        if (error.isEmpty() && status >= 200 && status < 300) {
+            RuleEngine::Context c;
+            c.content = QString::fromUtf8(data);
+            c.baseUrl = filled;
+            c.source = source.raw;
+            c.book = book.toMap();
+            const QVariantMap rules = source.rule(QStringLiteral("Toc"));
+            const QVariantList items = RuleEngine::evalElements(
+                rules.value(QStringLiteral("chapterList")).toString(), c);
+            if (!items.isEmpty()) {
+                QString lastTitle = RuleEngine::evalOn(
+                    rules.value(QStringLiteral("chapterName")).toString(),
+                    items.last(), c);
+                if (lastTitle.isEmpty())
+                    lastTitle = QStringLiteral("第 %1 章").arg(items.size());
+                if (Book *p = JsonStore::instance()->findBook(bookUrl)) {
+                    const bool changed = p->totalChapterNum != items.size()
+                        || p->latestChapterTitle != lastTitle;
+                    p->totalChapterNum = items.size();
+                    p->latestChapterTitle = lastTitle;
+                    p->latestChapterTime = QDateTime::currentMSecsSinceEpoch();
+                    if (changed)
+                        ++self->m_updateFound;
+                    JsonStore::instance()->saveBooks();
+                    if (self->m_currentBook.url == bookUrl) {
+                        self->m_currentBook.totalChapterNum = p->totalChapterNum;
+                        self->m_currentBook.latestChapterTitle = p->latestChapterTitle;
+                    }
+                }
+            }
+        }
+        if (self->m_updateTotal > 1)
+            self->setStatus(QStringLiteral("更新书架 %1/%2…")
+                                .arg(self->m_updateDone).arg(self->m_updateTotal));
+        self->updateNextBook();
+    }, 30000);
+}
+
+void AppController::search(const QString &key)
+{
+    m_changeSourceMode = false;   // 普通搜索退出换源过滤
+    startSearch(key, true);
+}
+
+void AppController::searchForChangeSource()
+{
+    if (m_currentBook.name.isEmpty()) {
+        setStatus(QStringLiteral("当前没有打开的书"));
+        return;
+    }
+    m_changeSourceMode = true;
+    m_changeSourceAuthor = m_currentBook.author.trimmed();
+    startSearch(m_currentBook.name.trimmed(), false);
+}
+
+void AppController::changeSource(int row)
+{
+    if (row < 0 || row >= m_searchBooks.size()) {
+        setStatus(QStringLiteral("换源失败：无效的候选"));
+        return;
+    }
+    Book src = m_searchBooks.at(row);
+    // 继承当前书的书名/作者与阅读进度（对应 legado 换源保留进度）
+    src.name = m_currentBook.name;
+    src.author = m_currentBook.author;
+    src.group = m_currentBook.group;
+    src.durChapterIndex = m_currentBook.durChapterIndex;
+    src.durChapterPos = m_currentBook.durChapterPos;
+    src.durChapterTitle = m_currentBook.durChapterTitle;
+    src.durChapterTime = QDateTime::currentMSecsSinceEpoch();
+    src.inShelf = true;
+    const QString oldUrl = m_currentBook.url;
+    JsonStore::instance()->upsertBook(src);
+    if (!oldUrl.isEmpty() && oldUrl != src.url)
+        JsonStore::instance()->removeBook(oldUrl);
+    refreshShelf();
+    m_changeSourceMode = false;
+    setStatus(QStringLiteral("已换源：%1").arg(src.originName));
+    openBook(src.url, src.origin);
+}
+
+void AppController::startSearch(const QString &key, bool trackHistory)
+{
+    const QString word = key.trimmed();
+    if (word.isEmpty())
+        return;
+    if (trackHistory) {
+        JsonStore::instance()->addSearchHistory(word);
+        emit searchHistoryChanged();
+    }
+    m_searchBooks.clear();
+    m_search.setBooks(m_searchBooks);
+    setBusy(true);
+    setStatus(QStringLiteral("搜索中：%1").arg(word));
+    m_pendingSearches = 0;
+
+    const QVector<BookSource> all = JsonStore::instance()->sources();
+    for (const BookSource &s : all) {
+        if (!s.enabled() || s.searchUrl().isEmpty() || s.type() != 0)
+            continue;
+        RuleEngine::Context ctx;
+        ctx.vars.insert(QStringLiteral("searchKey"), word);
+        ctx.vars.insert(QStringLiteral("page"), 1);
+        ctx.source = s.raw;
+        ctx.baseUrl = s.url();
+        const QString raw = RuleEngine::fillTemplate(s.searchUrl(), ctx);
+        // legado 行为：相对 URL 基于书源 bookSourceUrl 解析；@js: / {{ }} / data: 不处理
+        QString resolved = raw;
+        if (!raw.startsWith(QStringLiteral("@js"))
+            && !raw.startsWith(QStringLiteral("{{"))
+            && !raw.startsWith(QStringLiteral("data:"))
+            && !raw.contains(QStringLiteral("://"))) {
+            resolved = HttpClient::absoluteUrl(s.url(), raw);
+        }
+        RequestSpec spec = HttpClient::parseSpec(resolved, HttpClient::headersFromJson(s.header()));
+        spec.body = RuleEngine::fillTemplate(QString::fromUtf8(spec.body), ctx).toUtf8();
+        ++m_pendingSearches;
+        QPointer<AppController> self(this);
+        const BookSource source = s;
+        HttpClient::instance()->requestAsync(spec, [self, word, source](
+                const QByteArray &data, const QString &error, int status) {
+            if (!self)
+                return;
+            if (error.isEmpty() && status >= 200 && status < 300)
+                self->parseRemoteSearch(word, source, QString::fromUtf8(data));
+            self->m_pendingSearches = qMax(0, self->m_pendingSearches - 1);
+            if (self->m_pendingSearches == 0) {
+                self->setBusy(false);
+                self->setStatus(QStringLiteral("搜索完成，找到 %1 本").arg(self->m_searchBooks.size()));
+            }
+        });
+    }
+    if (m_pendingSearches == 0) {
+        setBusy(false);
+        setStatus(QStringLiteral("没有可用于搜索的文本书源"));
+    }
+}
+
+void AppController::parseRemoteSearch(const QString &key, const BookSource &source,
+                                      const QString &html)
+{
+    const QVariantMap rules = source.rule(QStringLiteral("Search"));
+    RuleEngine::Context ctx;
+    ctx.content = html;
+    ctx.baseUrl = source.url();
+    ctx.source = source.raw;
+    ctx.vars.insert(QStringLiteral("searchKey"), key);
+    ctx.vars.insert(QStringLiteral("page"), 1);
+
+    const QVariantList items = RuleEngine::evalElements(
+        rules.value(QStringLiteral("bookList")).toString(), ctx);
+    for (const QVariant &item : items) {
+        Book b;
+        b.name = RuleEngine::evalOn(rules.value(QStringLiteral("name")).toString(), item, ctx);
+        if (b.name.isEmpty())
+            continue;
+        if (m_changeSourceMode) {
+            // 换源搜索：只保留书名相同的候选（忽略大小写与空白）
+            const QString want = m_currentBook.name.trimmed();
+            if (b.name.trimmed().compare(want, Qt::CaseInsensitive) != 0)
+                continue;
+        }
+        b.author = RuleEngine::evalOn(rules.value(QStringLiteral("author")).toString(), item, ctx);
+        b.intro = RuleEngine::evalOn(rules.value(QStringLiteral("intro")).toString(), item, ctx);
+        b.kind = RuleEngine::evalOn(rules.value(QStringLiteral("kind")).toString(), item, ctx);
+        b.latestChapterTitle = RuleEngine::evalOn(
+            rules.value(QStringLiteral("lastChapter")).toString(), item, ctx);
+        const QString rawUrl = RuleEngine::evalOn(
+            rules.value(QStringLiteral("bookUrl")).toString(), item, ctx);
+        b.url = HttpClient::absoluteUrl(source.url(), rawUrl);
+        if (b.url.isEmpty())
+            continue;
+        b.tocUrl = b.url;
+        b.coverUrl = HttpClient::absoluteUrl(
+            source.url(), RuleEngine::evalOn(rules.value(QStringLiteral("coverUrl")).toString(), item, ctx));
+        b.origin = source.url();
+        b.originName = source.name();
+        b.inShelf = JsonStore::instance()->findBook(b.url) != nullptr;
+        bool dup = false;
+        for (const Book &old : m_searchBooks) {
+            if (old.url == b.url) { dup = true; break; }
+        }
+        if (!dup)
+            m_searchBooks.append(b);
+    }
+    m_search.setBooks(m_searchBooks);
+}
+
+// ---------------------------------------------------------------------------
+// 发现（对应 legado ExploreFragment / ExploreShowActivity）
+// ---------------------------------------------------------------------------
+QVariantList AppController::parseExploreKinds(const BookSource &source) const
+{
+    QVariantList out;
+    QString rule = source.raw.value(QStringLiteral("exploreUrl")).toString().trimmed();
+    if (rule.isEmpty())
+        return out;
+    if (rule.startsWith(QStringLiteral("<js>"), Qt::CaseInsensitive)
+        || rule.startsWith(QStringLiteral("@js:"), Qt::CaseInsensitive)) {
+        QString code;
+        if (rule.startsWith(QStringLiteral("@js:"), Qt::CaseInsensitive)) {
+            code = rule.mid(4);
+        } else {
+            const int end = rule.lastIndexOf(QStringLiteral("</js>"), -1, Qt::CaseInsensitive);
+            code = rule.mid(4, end > 4 ? end - 4 : -1);
+        }
+        RuleEngine::Context ctx;
+        ctx.source = source.raw;
+        ctx.baseUrl = source.url();
+        rule = RuleEngine::runJs(code, ctx, QString()).trimmed();
+        if (rule.isEmpty()) {
+            QVariantMap err;
+            err.insert(QStringLiteral("title"), QStringLiteral("发现规则执行失败"));
+            err.insert(QStringLiteral("url"), QString());
+            out.append(err);
+            return out;
+        }
+    }
+    if (rule.startsWith(QLatin1Char('['))) {
+        QJsonParseError perr;
+        const QJsonDocument doc = QJsonDocument::fromJson(rule.toUtf8(), &perr);
+        if (doc.isArray()) {
+            for (const QJsonValue &v : doc.array()) {
+                const QJsonObject o = v.toObject();
+                const QString title = o.value(QStringLiteral("title")).toString().trimmed();
+                if (title.isEmpty())
+                    continue;
+                QVariantMap m;
+                m.insert(QStringLiteral("title"), title);
+                m.insert(QStringLiteral("url"), o.value(QStringLiteral("url")).toString());
+                const QJsonObject st = o.value(QStringLiteral("style")).toObject();
+                if (!st.isEmpty()) {
+                    m.insert(QStringLiteral("span"),
+                             st.value(QStringLiteral("layout_flexBasisPercent")).toDouble(0));
+                }
+                out.append(m);
+            }
+            return out;
+        }
+    }
+    const QStringList lines = rule.split(QRegularExpression(QStringLiteral("(&&|\\n)+")),
+                                         Qt::SkipEmptyParts);
+    for (const QString &raw : lines) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty())
+            continue;
+        QString title = line;
+        QString url;
+        const int pos = line.indexOf(QStringLiteral("::"));
+        if (pos >= 0) {
+            title = line.left(pos).trimmed();
+            url = line.mid(pos + 2).trimmed();
+        }
+        if (title.isEmpty())
+            continue;
+        QVariantMap m;
+        m.insert(QStringLiteral("title"), title);
+        m.insert(QStringLiteral("url"), url);
+        out.append(m);
+    }
+    return out;
+}
+
+QVariantList AppController::exploreCategories(const QString &sourceUrl) const
+{
+    for (const BookSource &s : JsonStore::instance()->sources()) {
+        if (s.url() == sourceUrl)
+            return parseExploreKinds(s);
+    }
+    return QVariantList();
+}
+
+QString AppController::resolveExploreUrl(const BookSource &source, const QString &url, int page) const
+{
+    QString out = url.trimmed();
+    out.replace(QStringLiteral("{{source.bookSourceUrl}}"), source.url());
+    out.replace(QStringLiteral("{{source.bookSourceName}}"), source.name());
+    out.replace(QStringLiteral("{{source.bookSourceGroup}}"), source.group());
+    out.replace(QStringLiteral("{{source.bookSourceComment}}"),
+                source.raw.value(QStringLiteral("bookSourceComment")).toString());
+    out.replace(QStringLiteral("{{page}}"), QString::number(page));
+    out.replace(QStringLiteral("{{searchKey}}"), QString());
+    if (out.startsWith(QStringLiteral("<js>"), Qt::CaseInsensitive)) {
+        const int end = out.indexOf(QStringLiteral("</js>"), 4, Qt::CaseInsensitive);
+        if (end > 0) {
+            RuleEngine::Context ctx;
+            ctx.source = source.raw;
+            ctx.baseUrl = source.url();
+            ctx.vars.insert(QStringLiteral("page"), page);
+            out = RuleEngine::runJs(out.mid(4, end - 4), ctx, QString()).trimmed();
+        }
+    } else if (out.startsWith(QStringLiteral("@js:"), Qt::CaseInsensitive)) {
+        RuleEngine::Context ctx;
+        ctx.source = source.raw;
+        ctx.baseUrl = source.url();
+        ctx.vars.insert(QStringLiteral("page"), page);
+        out = RuleEngine::runJs(out.mid(4), ctx, QString()).trimmed();
+    }
+    if (!out.isEmpty() && !out.contains(QStringLiteral("://"))
+        && !out.startsWith(QStringLiteral("data:"))
+        && !out.startsWith(QStringLiteral("@js"), Qt::CaseInsensitive)) {
+        out = HttpClient::absoluteUrl(source.url(), out);
+    }
+    return out;
+}
+
+void AppController::exploreBooks(const QString &sourceUrl, const QString &categoryUrl)
+{
+    m_exploreSourceUrl = sourceUrl;
+    m_exploreCategoryUrl = categoryUrl;
+    m_explorePage = 1;
+    m_exploreHasMore = true;
+    m_explorePaged = categoryUrl.contains(QStringLiteral("{{page}}"));
+    m_exploreBooks.clear();
+    m_explore.setBooks(m_exploreBooks);
+    fetchExplorePage();
+}
+
+void AppController::exploreMore()
+{
+    if (m_exploreLoading || !m_exploreHasMore)
+        return;
+    fetchExplorePage();
+}
+
+void AppController::fetchExplorePage()
+{
+    BookSource source;
+    for (const BookSource &s : JsonStore::instance()->sources()) {
+        if (s.url() == m_exploreSourceUrl) {
+            source = s;
+            break;
+        }
+    }
+    if (source.url().isEmpty()) {
+        m_exploreLoading = false;
+        m_exploreHasMore = false;
+        setStatus(QStringLiteral("书源不存在"));
+        emit exploreChanged();
+        return;
+    }
+    if (m_exploreCategoryUrl.trimmed().isEmpty()) {
+        m_exploreLoading = false;
+        m_exploreHasMore = false;
+        setStatus(QStringLiteral("该分类没有发现地址"));
+        emit exploreChanged();
+        return;
+    }
+    const QString resolved = resolveExploreUrl(source, m_exploreCategoryUrl, m_explorePage);
+    RequestSpec spec = HttpClient::parseSpec(resolved, HttpClient::headersFromJson(source.header()));
+    m_exploreLoading = true;
+    emit exploreChanged();
+    setStatus(QStringLiteral("发现加载中…"));
+    QPointer<AppController> self(this);
+    const BookSource src = source;
+    const int page = m_explorePage;
+    HttpClient::instance()->requestAsync(spec, [self, src, resolved, page](
+            const QByteArray &data, const QString &error, int status) {
+        if (!self)
+            return;
+        self->m_exploreLoading = false;
+        if (!error.isEmpty() || status < 200 || status >= 300) {
+            self->m_exploreHasMore = false;
+            self->m_exploreMessage = QStringLiteral("发现加载失败：")
+                + (error.isEmpty() ? QStringLiteral("HTTP ") + QString::number(status) : error);
+            self->setStatus(self->m_exploreMessage);
+            qWarning("[explore] request failed url=%s status=%d error=%s",
+                     qPrintable(resolved), status, qPrintable(error));
+            emit self->exploreChanged();
+            return;
+        }
+        self->parseExplorePage(src, QString::fromUtf8(data), resolved, page);
+    }, 30000);
+}
+
+void AppController::parseExplorePage(const BookSource &source, const QString &html,
+                                     const QString &baseUrl, int page)
+{
+    RuleEngine::Context ctx;
+    ctx.content = html;
+    ctx.baseUrl = baseUrl;
+    ctx.source = source.raw;
+    ctx.vars.insert(QStringLiteral("page"), page);
+    QVariantMap rules = source.rule(QStringLiteral("Explore"));
+    if (rules.value(QStringLiteral("bookList")).toString().isEmpty())
+        rules = source.rule(QStringLiteral("Search"));   // 兼容只配置搜索规则的书源
+
+    const QVariantList items = RuleEngine::evalElements(
+        rules.value(QStringLiteral("bookList")).toString(), ctx);
+    int added = 0;
+    for (const QVariant &item : items) {
+        Book b;
+        b.name = RuleEngine::evalOn(rules.value(QStringLiteral("name")).toString(), item, ctx);
+        if (b.name.isEmpty())
+            continue;
+        b.author = RuleEngine::evalOn(rules.value(QStringLiteral("author")).toString(), item, ctx);
+        b.intro = RuleEngine::evalOn(rules.value(QStringLiteral("intro")).toString(), item, ctx);
+        b.kind = RuleEngine::evalOn(rules.value(QStringLiteral("kind")).toString(), item, ctx);
+        b.latestChapterTitle = RuleEngine::evalOn(
+            rules.value(QStringLiteral("lastChapter")).toString(), item, ctx);
+        const QString rawUrl = RuleEngine::evalOn(
+            rules.value(QStringLiteral("bookUrl")).toString(), item, ctx);
+        b.url = HttpClient::absoluteUrl(baseUrl, rawUrl);
+        if (b.url.isEmpty())
+            continue;
+        b.tocUrl = b.url;
+        b.coverUrl = HttpClient::absoluteUrl(baseUrl, RuleEngine::evalOn(
+            rules.value(QStringLiteral("coverUrl")).toString(), item, ctx));
+        b.origin = source.url();
+        b.originName = source.name();
+        b.inShelf = JsonStore::instance()->findBook(b.url) != nullptr;
+        bool dup = false;
+        for (const Book &old : m_exploreBooks) {
+            if (old.url == b.url) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            m_exploreBooks.append(b);
+            ++added;
+        }
+    }
+    m_explore.setBooks(m_exploreBooks);
+    if (added == 0 || !m_explorePaged)
+        m_exploreHasMore = false;
+    else
+        ++m_explorePage;
+    if (m_exploreBooks.isEmpty())
+        m_exploreMessage = QStringLiteral("未解析到书籍（共匹配 %1 个节点，书源规则可能不匹配）")
+                               .arg(items.size());
+    else
+        m_exploreMessage = QStringLiteral("发现 %1 本").arg(m_exploreBooks.size());
+    setStatus(m_exploreMessage);
+    emit exploreChanged();
+}
+
+QVariantMap AppController::exploreBookAt(int row) const
+{
+    return m_explore.get(row);
+}
+
+void AppController::addExploreBookToShelf(int row)
+{
+    if (row < 0 || row >= m_exploreBooks.size())
+        return;
+    const Book book = m_exploreBooks.at(row);
+    addBookToShelf(book.url, book.origin);
+}
+
+void AppController::addBookToShelf(const QString &url, const QString &origin)
+{
+    Book book;
+    if (Book *p = JsonStore::instance()->findBook(url)) {
+        book = *p;
+    } else {
+        for (const Book &b : m_searchBooks) {
+            if (b.url == url) { book = b; break; }
+        }
+        if (book.url.isEmpty()) {
+            for (const Book &b : m_exploreBooks) {
+                if (b.url == url) { book = b; break; }
+            }
+        }
+    }
+    if (book.url.isEmpty()) {
+        setStatus(QStringLiteral("加入书架失败：未找到书籍信息"));
+        return;
+    }
+    book.origin = origin.isEmpty() ? book.origin : origin;
+    book.inShelf = true;
+    if (book.durChapterTime == 0)
+        book.durChapterTime = QDateTime::currentMSecsSinceEpoch();
+    JsonStore::instance()->upsertBook(book);
+    for (Book &b : m_searchBooks) {
+        if (b.url == book.url) b.inShelf = true;
+    }
+    for (Book &b : m_exploreBooks) {
+        if (b.url == book.url) b.inShelf = true;
+    }
+    m_search.setBooks(m_searchBooks);
+    m_explore.setBooks(m_exploreBooks);
+    refreshShelf();
+    setStatus(QStringLiteral("已加入书架：%1").arg(book.name));
+}
+
+void AppController::openShelfBook(int row)
+{
+    const QVariantMap m = m_shelf.get(row);
+    if (m.isEmpty())
+        return;
+    openBook(m.value(QStringLiteral("url")).toString(),
+             m.value(QStringLiteral("origin")).toString());
+}
+
+void AppController::openBook(const QString &url, const QString &origin)
+{
+    Book book;
+    if (Book *p = JsonStore::instance()->findBook(url)) {
+        book = *p;
+    } else {
+        for (const Book &b : m_searchBooks) {
+            if (b.url == url) { book = b; break; }
+        }
+        if (book.url.isEmpty()) {
+            for (const Book &b : m_exploreBooks) {
+                if (b.url == url) { book = b; break; }
+            }
+        }
+    }
+    if (book.url.isEmpty()) {
+        setStatus(QStringLiteral("未找到该书籍"));
+        return;
+    }
+    if (!origin.isEmpty())
+        book.origin = origin;
+    // 从搜索/发现直接开始阅读时自动加入书架（legado 行为）。
+    if (book.origin != QStringLiteral("loc_book")
+        && JsonStore::instance()->findBook(book.url) == nullptr) {
+        book.inShelf = true;
+        if (book.durChapterTime == 0)
+            book.durChapterTime = QDateTime::currentMSecsSinceEpoch();
+        JsonStore::instance()->upsertBook(book);
+        refreshShelf();
+    }
+    m_currentBook = book;
+    m_currentBookName = book.name;
+    m_currentChapterIndex = -1;
+    m_currentChapterTitle.clear();
+    m_progress = 0;
+    emit readerChanged();
+    emit openReaderRequested();
+
+    if (book.origin == QStringLiteral("loc_book")) {
+        if (m_localBookUrl != book.url || m_localText.isEmpty()) {
+            m_localText = LocalBook::readText(book.url, book.charset);
+            m_localBookUrl = book.url;
+        }
+        m_chaptersList = LocalBook::parseChapters(book.url, m_localText);
+        m_chapters.setChapters(m_chaptersList);
+        if (book.totalChapterNum != m_chaptersList.size()) {
+            if (Book *p = JsonStore::instance()->findBook(book.url))
+                p->totalChapterNum = m_chaptersList.size();
+            JsonStore::instance()->saveBooks();
+            refreshShelf();
+        }
+        loadChapter(book.durChapterIndex);
+        return;
+    }
+
+    BookSource source;
+    for (const BookSource &s : JsonStore::instance()->sources()) {
+        if (s.url() == book.origin) { source = s; break; }
+    }
+    if (source.url().isEmpty()) {
+        setStatus(QStringLiteral("找不到对应书源：%1").arg(book.origin));
+        return;
+    }
+    const QString raw = book.tocUrl.isEmpty() ? book.url : book.tocUrl;
+    RuleEngine::Context ctx;
+    ctx.vars.insert(QStringLiteral("bookUrl"), book.url);
+    ctx.source = source.raw;
+    ctx.book = book.toMap();
+    ctx.baseUrl = raw;
+    const QString filled = RuleEngine::fillTemplate(raw, ctx);
+    RequestSpec spec = HttpClient::parseSpec(filled, HttpClient::headersFromJson(source.header()));
+    spec.body = RuleEngine::fillTemplate(QString::fromUtf8(spec.body), ctx).toUtf8();
+    setBusy(true);
+    setStatus(QStringLiteral("加载目录中…"));
+    QPointer<AppController> self(this);
+    HttpClient::instance()->requestAsync(spec, [self, book](const QByteArray &data,
+            const QString &error, int status) {
+        if (!self)
+            return;
+        self->setBusy(false);
+        if (!error.isEmpty() || status < 200 || status >= 300) {
+            const QVector<Chapter> cached = self->loadCachedToc(book);
+            if (!cached.isEmpty()) {
+                self->m_chaptersList = cached;
+                self->m_chapters.setChapters(cached);
+                self->setStatus(QStringLiteral("目录加载失败，已使用本地缓存（%1 章）")
+                                    .arg(cached.size()));
+                self->loadChapter(book.durChapterIndex);
+            } else {
+                self->setStatus(QStringLiteral("目录加载失败：") + error);
+            }
+            return;
+        }
+        self->parseToc(book, data);
+    });
+}
+
+void AppController::parseToc(const Book &book, const QByteArray &data)
+{
+    BookSource source;
+    for (const BookSource &s : JsonStore::instance()->sources()) {
+        if (s.url() == book.origin) { source = s; break; }
+    }
+    const QString html = QString::fromUtf8(data);
+    RuleEngine::Context ctx;
+    ctx.content = html;
+    ctx.baseUrl = book.tocUrl.isEmpty() ? book.url : book.tocUrl;
+    ctx.source = source.raw;
+    ctx.book = book.toMap();
+    const QVariantMap rules = source.rule(QStringLiteral("Toc"));
+    const QVariantList items = RuleEngine::evalElements(
+        rules.value(QStringLiteral("chapterList")).toString(), ctx);
+    if (items.isEmpty()) {
+        setStatus(QStringLiteral("目录规则没有解析出章节"));
+        return;
+    }
+    QVector<Chapter> chapters;
+    for (int i = 0; i < items.size(); ++i) {
+        Chapter c;
+        c.bookUrl = book.url;
+        c.index = i;
+        c.title = applyTitleRules(
+            RuleEngine::evalOn(rules.value(QStringLiteral("chapterName")).toString(),
+                               items.at(i), ctx), book.origin);
+        if (c.title.isEmpty())
+            c.title = QStringLiteral("第 %1 章").arg(i + 1);
+        const QString u = RuleEngine::evalOn(rules.value(QStringLiteral("chapterUrl")).toString(),
+                                             items.at(i), ctx);
+        c.url = HttpClient::absoluteUrl(ctx.baseUrl, u);
+        c.baseUrl = ctx.baseUrl;
+        c.isVip = RuleEngine::evalOn(rules.value(QStringLiteral("isVip")).toString(),
+                                     items.at(i), ctx) == QStringLiteral("true");
+        chapters << c;
+    }
+    m_chaptersList = chapters;
+    m_chapters.setChapters(chapters);
+    saveCachedToc(book, chapters);
+    if (Book *p = JsonStore::instance()->findBook(book.url)) {
+        p->totalChapterNum = chapters.size();
+        JsonStore::instance()->saveBooks();
+    }
+    refreshShelf();
+    setStatus(QStringLiteral("目录共 %1 章").arg(chapters.size()));
+    loadChapter(book.durChapterIndex);
+}
+
+void AppController::loadChapter(int index)
+{
+    if (index < 0 || index >= m_chaptersList.size())
+        return;
+    const Chapter c = m_chaptersList.at(index);
+    m_currentChapterIndex = index;
+    m_currentChapterTitle = c.title;
+    m_currentContent.clear();
+    m_rawContent.clear();
+    m_chapters.refreshCurrent();
+
+    Book *book = JsonStore::instance()->findBook(m_currentBook.url);
+    if (book) {
+        book->durChapterIndex = index;
+        book->durChapterTitle = c.title;
+        book->durChapterTime = QDateTime::currentMSecsSinceEpoch();
+        m_progress = qBound(0, book->durChapterPos, 100);
+        JsonStore::instance()->saveBooks();
+    }
+    emit readerChanged();
+
+    if (m_currentBook.origin == QStringLiteral("loc_book")) {
+        m_rawContent = LocalBook::chapterText(
+            LocalBook::readText(m_currentBook.url, m_currentBook.charset), c);
+        m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
+        emit readerChanged();
+        return;
+    }
+    m_rawContent = loadCachedContent(c);
+    if (!m_rawContent.isEmpty()) {
+        m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
+        emit readerChanged();
+        prefetchChapters(index, 3);
+        return;
+    }
+    BookSource source;
+    for (const BookSource &s : JsonStore::instance()->sources()) {
+        if (s.url() == m_currentBook.origin) { source = s; break; }
+    }
+    if (source.url().isEmpty()) {
+        setStatus(QStringLiteral("找不到对应书源"));
+        return;
+    }
+    const QString filled = RuleEngine::fillTemplate(c.url.isEmpty() ? c.baseUrl : c.url,
+                                                    RuleEngine::Context());
+    // 章节页相对 URL 兜底：基于书籍 URL 解析（legado 行为）
+    QString chapterUrl = filled.trimmed();
+    if (!chapterUrl.isEmpty()
+        && !chapterUrl.startsWith(QStringLiteral("@js"))
+        && !chapterUrl.startsWith(QStringLiteral("{{"))
+        && !chapterUrl.startsWith(QStringLiteral("data:"))
+        && !chapterUrl.contains(QStringLiteral("://"))) {
+        chapterUrl = HttpClient::absoluteUrl(m_currentBook.url, chapterUrl);
+    }
+    RequestSpec spec = HttpClient::parseSpec(chapterUrl, HttpClient::headersFromJson(source.header()));
+    setBusy(true);
+    QPointer<AppController> self(this);
+    const Book bk = m_currentBook;
+    HttpClient::instance()->requestAsync(spec, [self, bk, c](const QByteArray &data,
+            const QString &error, int status) {
+        if (!self)
+            return;
+        self->setBusy(false);
+        if (!error.isEmpty() || status < 200 || status >= 300) {
+            self->setStatus(QStringLiteral("正文加载失败：") + error);
+            return;
+        }
+        self->parseRemoteContent(bk, c, data);
+    });
+}
+
+void AppController::parseRemoteContent(const Book &book, const Chapter &chapter,
+                                       const QByteArray &data)
+{
+    BookSource source;
+    for (const BookSource &s : JsonStore::instance()->sources()) {
+        if (s.url() == book.origin) { source = s; break; }
+    }
+    // 缓存保存净化前的正文，替换规则变更后无需清缓存即可重算。
+    m_rawContent = extractContent(source, book, chapter, data);
+    saveCachedContent(chapter, m_rawContent);
+    m_currentContent = applyContentRules(m_rawContent, book.origin);
+    emit readerChanged();
+    // 正文章节显示后，后台预取后续几章，翻章时可直接读缓存
+    prefetchChapters(m_currentChapterIndex, 3);
+}
+
+void AppController::prefetchChapters(int fromIndex, int count)
+{
+    ++m_prefetchToken;
+    m_prefetchQueue.clear();
+    if (m_currentBook.origin == QStringLiteral("loc_book") || m_chaptersList.isEmpty())
+        return;
+    BookSource source;
+    for (const BookSource &s : JsonStore::instance()->sources()) {
+        if (s.url() == m_currentBook.origin) { source = s; break; }
+    }
+    if (source.url().isEmpty())
+        return;
+    QVector<Chapter> todo;
+    for (int i = fromIndex + 1; i < m_chaptersList.size() && todo.size() < count; ++i) {
+        const Chapter &c = m_chaptersList.at(i);
+        if (c.isVolume || !loadCachedContent(c).isEmpty())
+            continue;
+        todo.append(c);
+    }
+    if (todo.isEmpty())
+        return;
+    m_prefetchQueue = todo;
+    m_prefetchSource = source;
+    m_prefetchBookUrl = m_currentBook.url;
+    prefetchNext();
+}
+
+void AppController::prefetchNext()
+{
+    if (m_prefetchQueue.isEmpty() || m_currentBook.url != m_prefetchBookUrl)
+        return;
+    const Chapter c = m_prefetchQueue.takeFirst();
+    if (!loadCachedContent(c).isEmpty()) {
+        prefetchNext();
+        return;
+    }
+    QString chapterUrl = RuleEngine::fillTemplate(c.url.isEmpty() ? c.baseUrl : c.url,
+                                                  RuleEngine::Context());
+    chapterUrl = chapterUrl.trimmed();
+    if (!chapterUrl.isEmpty()
+        && !chapterUrl.startsWith(QStringLiteral("@js"))
+        && !chapterUrl.startsWith(QStringLiteral("{{"))
+        && !chapterUrl.startsWith(QStringLiteral("data:"))
+        && !chapterUrl.contains(QStringLiteral("://"))) {
+        chapterUrl = HttpClient::absoluteUrl(m_currentBook.url, chapterUrl);
+    }
+    const RequestSpec spec = HttpClient::parseSpec(
+        chapterUrl, HttpClient::headersFromJson(m_prefetchSource.header()));
+    QPointer<AppController> self(this);
+    const Book bk = m_currentBook;
+    const int token = m_prefetchToken;
+    HttpClient::instance()->requestAsync(spec, [self, bk, c, token](const QByteArray &data,
+            const QString &error, int status) {
+        if (!self || self->m_prefetchToken != token || self->m_currentBook.url != bk.url)
+            return;
+        if (error.isEmpty() && status >= 200 && status < 300) {
+            const QString raw = self->extractContent(self->m_prefetchSource, bk, c, data);
+            if (!raw.isEmpty())
+                self->saveCachedContent(c, raw);
+        }
+        self->prefetchNext();
+    });
+}
+
+QString AppController::extractContent(const BookSource &source, const Book &book,
+                                      const Chapter &chapter, const QByteArray &data) const
+{
+    RuleEngine::Context ctx;
+    ctx.content = QString::fromUtf8(data);
+    ctx.baseUrl = chapter.url.isEmpty() ? chapter.baseUrl : chapter.url;
+    ctx.source = source.raw;
+    ctx.book = book.toMap();
+    ctx.chapter = chapter.toMap();
+    const QString raw = source.rule(QStringLiteral("Content"))
+                            .value(QStringLiteral("content")).toString();
+    QString body = raw.isEmpty() ? ctx.content : RuleEngine::evalFirst(raw, ctx);
+    if (body.isEmpty())
+        body = ctx.content;
+    return RuleEngine::htmlToText(body);
+}
+
+void AppController::downloadAllChapters()
+{
+    if (m_downloading)
+        return;
+    if (m_currentBook.origin == QStringLiteral("loc_book")) {
+        setStatus(QStringLiteral("本地书无需缓存，可直接导出 TXT"));
+        return;
+    }
+    if (m_chaptersList.isEmpty()) {
+        setStatus(QStringLiteral("目录为空，无法缓存"));
+        return;
+    }
+    m_downloading = true;
+    m_downloadCancelled = false;
+    m_downloadCursor = 0;
+    emit downloadingChanged();
+    setStatus(QStringLiteral("开始缓存全书（%1 章）").arg(m_chaptersList.size()));
+    emit downloadProgress(0, m_chaptersList.size());
+    downloadNext();
+}
+
+void AppController::cancelDownload()
+{
+    if (m_downloading) {
+        m_downloadCancelled = true;
+        m_downloading = false;
+        emit downloadingChanged();
+        setStatus(QStringLiteral("已取消缓存"));
+    }
+}
+
+void AppController::downloadNext()
+{
+    if (m_downloadCancelled)
+        return;
+    const int total = m_chaptersList.size();
+    int idx = m_downloadCursor;
+    while (idx < total && !loadCachedContent(m_chaptersList.at(idx)).isEmpty())
+        ++idx;
+    if (idx >= total) {
+        m_downloading = false;
+        emit downloadingChanged();
+        setStatus(QStringLiteral("全书缓存完成（%1 章）").arg(total));
+        emit downloadProgress(total, total);
+        return;
+    }
+    const Chapter c = m_chaptersList.at(idx);
+    BookSource source;
+    for (const BookSource &s : JsonStore::instance()->sources()) {
+        if (s.url() == m_currentBook.origin) { source = s; break; }
+    }
+    if (source.url().isEmpty()) {
+        m_downloading = false;
+        setStatus(QStringLiteral("找不到对应书源，缓存中断"));
+        return;
+    }
+    const QString filled = RuleEngine::fillTemplate(c.url.isEmpty() ? c.baseUrl : c.url,
+                                                    RuleEngine::Context());
+    QString chapterUrl = filled.trimmed();
+    if (!chapterUrl.isEmpty()
+        && !chapterUrl.startsWith(QStringLiteral("@js"))
+        && !chapterUrl.startsWith(QStringLiteral("{{"))
+        && !chapterUrl.startsWith(QStringLiteral("data:"))
+        && !chapterUrl.contains(QStringLiteral("://"))) {
+        chapterUrl = HttpClient::absoluteUrl(m_currentBook.url, chapterUrl);
+    }
+    RequestSpec spec = HttpClient::parseSpec(chapterUrl, HttpClient::headersFromJson(source.header()));
+    QPointer<AppController> self(this);
+    const Book bk = m_currentBook;
+    HttpClient::instance()->requestAsync(spec, [self, bk, c, idx, total](const QByteArray &data,
+            const QString &error, int status) {
+        if (!self)
+            return;
+        if (!error.isEmpty() || status < 200 || status >= 300) {
+            self->m_downloading = false;
+            emit self->downloadingChanged();
+            self->setStatus(QStringLiteral("缓存中断（第 %1/%2 章）：%3")
+                                .arg(idx + 1).arg(total).arg(error));
+            return;
+        }
+        BookSource source;
+        for (const BookSource &s : JsonStore::instance()->sources()) {
+            if (s.url() == bk.origin) { source = s; break; }
+        }
+        const QString raw = self->extractContent(source, bk, c, data);
+        if (!raw.isEmpty())
+            self->saveCachedContent(c, raw);
+        self->m_downloadCursor = idx + 1;
+        self->setStatus(QStringLiteral("缓存中：%1/%2").arg(idx + 1).arg(total));
+        emit self->downloadProgress(idx + 1, total);
+        QTimer::singleShot(30, self, [self]() { self->downloadNext(); });
+    });
+}
+
+QString AppController::exportBookTxt()
+{
+    if (m_currentBook.name.isEmpty() || m_chaptersList.isEmpty()) {
+        setStatus(QStringLiteral("没有可导出的书"));
+        return QString();
+    }
+    const QString dir = Settings::filePath(QStringLiteral("exports"));
+    QDir().mkpath(dir);
+    static const QRegularExpression illegal(QStringLiteral(R"([\\/:*?"<>|])"));
+    QString safe = m_currentBook.name;
+    safe.remove(illegal);
+    const QString path = dir + QLatin1Char('/') + safe + QStringLiteral(".txt");
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        setStatus(QStringLiteral("导出失败：无法写入文件"));
+        return QString();
+    }
+    QString text;
+    for (const Chapter &c : m_chaptersList) {
+        text += c.title + QStringLiteral("\r\n\r\n");
+        QString body;
+        if (m_currentBook.origin == QStringLiteral("loc_book")) {
+            body = LocalBook::chapterText(
+                LocalBook::readText(m_currentBook.url, m_currentBook.charset), c);
+        } else {
+            body = loadCachedContent(c);
+            if (body.isEmpty())
+                body = QStringLiteral("（本章未缓存）");
+        }
+        text += body + QStringLiteral("\r\n\r\n");
+    }
+    f.write(text.toUtf8());
+    f.close();
+    setStatus(QStringLiteral("已导出 TXT：%1").arg(path));
+    return path;
+}
+
+void AppController::nextChapter()
+{
+    loadChapter(m_currentChapterIndex + 1);
+}
+
+void AppController::prevChapter()
+{
+    loadChapter(m_currentChapterIndex - 1);
+}
+
+void AppController::setProgress(int percent)
+{
+    const int p = qBound(0, percent, 100);
+    m_progress = p;
+    if (Book *b = JsonStore::instance()->findBook(m_currentBook.url)) {
+        b->durChapterPos = p;
+        JsonStore::instance()->saveBooks();
+    }
+    emit readerChanged();
+}
+
+QString AppController::cacheKey(const QString &url) const
+{
+    return QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(),
+                                                        QCryptographicHash::Md5).toHex());
+}
+
+QVector<Chapter> AppController::loadCachedToc(const Book &book) const
+{
+    const QString path = Settings::cacheDir(cacheKey(book.url)) + QStringLiteral("/toc.json");
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return QVector<Chapter>();
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    QVector<Chapter> out;
+    if (doc.isArray()) {
+        for (const QJsonValue &v : doc.array())
+            out << Chapter::fromMap(v.toObject().toVariantMap());
+    }
+    return out;
+}
+
+void AppController::saveCachedToc(const Book &book, const QVector<Chapter> &chapters) const
+{
+    QJsonArray arr;
+    for (const Chapter &c : chapters)
+        arr.append(QJsonObject::fromVariantMap(c.toMap()));
+    QFile f(Settings::cacheDir(cacheKey(book.url)) + QStringLiteral("/toc.json"));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+QString AppController::loadCachedContent(const Chapter &chapter) const
+{
+    const QString path = Settings::cacheDir(cacheKey(chapter.bookUrl))
+                         + QStringLiteral("/%1.txt").arg(chapter.index);
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    return QString::fromUtf8(f.readAll());
+}
+
+void AppController::saveCachedContent(const Chapter &chapter, const QString &text) const
+{
+    QFile f(Settings::cacheDir(cacheKey(chapter.bookUrl))
+            + QStringLiteral("/%1.txt").arg(chapter.index));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(text.toUtf8());
+}
+
+
+// ---------------------------------------------------------------------------
+// 分页排版 / 朗读 / 书签 / 全文搜索（对应 legado ReadBook + ChapterProvider）
+// ---------------------------------------------------------------------------
+QJsonArray AppController::paginate(double width, double height) const
+{
+    QJsonArray out;
+    if (!m_readConfig)
+        return out;
+    const TypesetParams params = m_readConfig->typeset();
+    const QVector<ReaderPageData> pages = Paginator::paginate(
+        m_currentChapterTitle, m_currentContent, params, QSizeF(width, height));
+    for (const ReaderPageData &page : pages) {
+        QJsonArray pageLines;
+        for (const PageLine &line : page.lines) {
+            QJsonObject lineObj;
+            lineObj.insert(QStringLiteral("t"), line.text);
+            lineObj.insert(QStringLiteral("p"), line.paragraph);
+            lineObj.insert(QStringLiteral("sz"), line.pixelSize);
+            lineObj.insert(QStringLiteral("h"), line.height);
+            lineObj.insert(QStringLiteral("sb"), line.spaceBefore);
+            lineObj.insert(QStringLiteral("title"), line.title);
+            lineObj.insert(QStringLiteral("first"), line.firstOfParagraph);
+            pageLines.append(lineObj);
+        }
+        out.append(pageLines);
+    }
+    return out;
+}
+
+QStringList AppController::chapterParagraphs() const
+{
+    QStringList out;
+    const QStringList lines = m_currentContent.split(QLatin1Char('\n'));
+    out << m_currentChapterTitle;
+    for (const QString &line : lines) {
+        const QString t = line.trimmed();
+        if (!t.isEmpty())
+            out << t;
+    }
+    return out;
+}
+
+QVariantList AppController::searchInBook(const QString &keyword)
+{
+    QVariantList results;
+    if (keyword.trimmed().isEmpty())
+        return results;
+    // 遍历当前书已缓存章节正文做全文搜索
+    const QString dir = Settings::cacheDir(cacheKey(m_currentBook.url));
+    for (const Chapter &c : m_chaptersList) {
+        QFile f(dir + QStringLiteral("/%1.txt").arg(c.index));
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QString text = applyContentRules(QString::fromUtf8(f.readAll()),
+                                               m_currentBook.origin);
+        int pos = 0;
+        while (true) {
+            const int hit = text.indexOf(keyword, pos);
+            if (hit < 0)
+                break;
+            const int start = qMax(0, hit - 20);
+            const int len = qMin(text.size() - start, 80);
+            results.append(QVariantMap{
+                { QStringLiteral("chapterIndex"), int(c.index) },
+                { QStringLiteral("title"), c.title },
+                { QStringLiteral("excerpt"), text.mid(start, len) },
+                { QStringLiteral("pos"), hit } });
+            pos = hit + keyword.size();
+            if (results.size() >= 200)
+                return results;
+        }
+    }
+    return results;
+}
+
+void AppController::loadBookmarks()
+{
+    QFile f(Settings::filePath(QStringLiteral("bookmarks.json")));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    m_bookmarks = QJsonDocument::fromJson(f.readAll()).array().toVariantList();
+}
+
+void AppController::addBookmark(const QString &text)
+{
+    QVariantMap bm;
+    bm.insert(QStringLiteral("book"), m_currentBookName);
+    bm.insert(QStringLiteral("bookUrl"), m_currentBook.url);
+    bm.insert(QStringLiteral("chapterIndex"), m_currentChapterIndex);
+    bm.insert(QStringLiteral("chapterTitle"), m_currentChapterTitle);
+    bm.insert(QStringLiteral("progress"), m_progress);
+    bm.insert(QStringLiteral("text"), text);
+    bm.insert(QStringLiteral("time"),
+              QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd hh:mm")));
+    m_bookmarks.prepend(bm);
+    QFile f(Settings::filePath(QStringLiteral("bookmarks.json")));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(QJsonArray::fromVariantList(m_bookmarks)).toJson());
+    emit bookmarksChanged();
+    setStatus(QStringLiteral("已添加书签"));
+}
+
+void AppController::removeBookmark(int row)
+{
+    if (row < 0 || row >= m_bookmarks.size())
+        return;
+    m_bookmarks.removeAt(row);
+    QFile f(Settings::filePath(QStringLiteral("bookmarks.json")));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(QJsonArray::fromVariantList(m_bookmarks)).toJson());
+    emit bookmarksChanged();
+}
+
+void AppController::gotoBookmark(int row)
+{
+    if (row < 0 || row >= m_bookmarks.size())
+        return;
+    const QVariantMap bm = m_bookmarks.at(row).toMap();
+    const QString bookUrl = bm.value(QStringLiteral("bookUrl")).toString();
+    if (!bookUrl.isEmpty() && bookUrl != m_currentBook.url)
+        openBook(bookUrl);
+    const QVariant chapterVar = bm.value(QStringLiteral("chapterIndex"));
+    const int chapterIndex = chapterVar.isValid() ? chapterVar.toInt() : -1;
+    if (chapterIndex >= 0) {
+        loadChapter(chapterIndex);
+        setProgress(bm.value(QStringLiteral("progress")).toInt());
+    }
+    emit openReaderRequested();
+}

@@ -1,0 +1,33 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="app.png">icons/app.png</file>
+    </qresource>
+    <qresource prefix="/">
+        <file>qml/Main.qml</file>
+        <file>qml/Theme.qml</file>
+        <file>qml/GlyphIcon.qml</file>
+        <file>qml/TitleBar.qml</file>
+        <file>qml/ResizeHandle.qml</file>
+        <file>qml/NavButton.qml</file>
+        <file>qml/Toast.qml</file>
+        <file>qml/BookshelfPage.qml</file>
+        <file>qml/ExplorePage.qml</file>
+        <file>qml/ExploreBooksPage.qml</file>
+        <file>qml/SearchPage.qml</file>
+        <file>qml/RssPage.qml</file>
+        <file>qml/RssStarredPage.qml</file>
+        <file>qml/RssSourceEditDialog.qml</file>
+        <file>qml/RssArticlesPage.qml</file>
+        <file>qml/RssArticlePage.qml</file>
+        <file>qml/SourcePage.qml</file>
+        <file>qml/SourceEditDialog.qml</file>
+        <file>qml/SourceDebugDialog.qml</file>
+        <file>qml/ReplaceRulePage.qml</file>
+        <file>qml/BookDetailPage.qml</file>
+        <file>qml/TocPage.qml</file>
+        <file>qml/ReaderPage.qml</file>
+        <file>qml/SettingsPage.qml</file>
+        <file>qml/CachePage.qml</file>
+        <file>qml/ReadingStatsPage.qml</file>
+    </qresource>
+</RCC>

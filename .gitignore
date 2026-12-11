@@ -1,0 +1,16 @@
+# 构建产物
+build/
+bin_android_qt6/
+bin_windows_qt5/
+bin_windows_qt6/
+
+# 参考实现（legado 源码，不入库）
+reference/
+
+# 本地工具/临时文件
+.workbuddy/
+.uploads/
+*.log
+hs_err_pid*.log
+CMakeUserPresets.json
+.cache/

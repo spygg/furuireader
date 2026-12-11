@@ -1,0 +1,480 @@
+#pragma once
+// QML 门面：所有页面只依赖本类暴露的模型 / 属性 / 方法。
+// 模式与 furuimusic 的 AppController 一致：同步状态 + 异步信号。
+#include <QAbstractListModel>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QObject>
+#include <QStringList>
+#include <QVector>
+#include "Types.h"
+#include "ReplaceRule.h"
+#include "ReadConfig.h"
+#include "TtsController.h"
+
+class BookListModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles {
+        UrlRole = Qt::UserRole + 1, NameRole, AuthorRole, CoverRole, OriginRole,
+        OriginNameRole, IntroRole, LatestRole, ProgressRole, ChapterCountRole,
+        ChapterIndexRole
+    };
+    Q_ENUM(Roles)
+    explicit BookListModel(QObject *parent = nullptr);
+    Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    Q_INVOKABLE QVariantMap get(int row) const;
+    void setBooks(const QVector<Book> &books);
+
+signals:
+    void countChanged();
+
+private:
+    QVector<Book> m_books;
+};
+
+class SearchListModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles {
+        UrlRole = Qt::UserRole + 1, NameRole, AuthorRole, CoverRole, OriginRole,
+        OriginNameRole, IntroRole, LatestRole, KindRole, InShelfRole
+    };
+    Q_ENUM(Roles)
+    explicit SearchListModel(QObject *parent = nullptr);
+    Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    Q_INVOKABLE QVariantMap get(int row) const;
+    void setBooks(const QVector<Book> &books);
+
+signals:
+    void countChanged();
+
+private:
+    QVector<Book> m_books;
+};
+
+class ChapterListModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles {
+        UrlRole = Qt::UserRole + 1, TitleRole, IndexRole, CurrentRole, VolumeRole, VipRole
+    };
+    Q_ENUM(Roles)
+    explicit ChapterListModel(QObject *parent = nullptr);
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    void setChapters(const QVector<Chapter> &chapters);
+    void refreshCurrent();
+
+private:
+    QVector<Chapter> m_chapters;
+    int m_current = -1;
+};
+
+class SourceListModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles { UrlRole = Qt::UserRole + 1, NameRole, GroupRole, TypeRole, EnabledRole };
+    Q_ENUM(Roles)
+    explicit SourceListModel(QObject *parent = nullptr);
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    Q_INVOKABLE QVariantMap get(int row) const;
+    void setSources(const QVector<BookSource> &sources);
+
+private:
+    QVector<BookSource> m_sources;
+};
+
+class AppController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(BookListModel *shelf READ shelf CONSTANT)
+    Q_PROPERTY(SearchListModel *searchResults READ searchResults CONSTANT)
+    Q_PROPERTY(SearchListModel *exploreResults READ exploreResults CONSTANT)
+    Q_PROPERTY(ChapterListModel *chapters READ chapters CONSTANT)
+    Q_PROPERTY(SourceListModel *sources READ sources CONSTANT)
+    Q_PROPERTY(ReplaceRuleListModel *replaceRules READ replaceRules CONSTANT)
+
+    // 发现页：有发现地址的启用书源；分类与分页状态
+    Q_PROPERTY(QVariantList exploreSources READ exploreSources NOTIFY exploreSourcesChanged)
+    Q_PROPERTY(bool exploreLoading READ exploreLoading NOTIFY exploreChanged)
+    Q_PROPERTY(bool exploreHasMore READ exploreHasMore NOTIFY exploreChanged)
+    Q_PROPERTY(QString exploreMessage READ exploreMessage NOTIFY exploreChanged)
+    // 书架视图与排序（对应 legado 书架布局/排序设置）
+    Q_PROPERTY(QString shelfSort READ shelfSort WRITE setShelfSort NOTIFY shelfChanged)
+    Q_PROPERTY(bool shelfGrid READ shelfGrid WRITE setShelfGrid NOTIFY shelfChanged)
+    // 书架分组（对应 legado BookGroup）：当前筛选分组 / 分组列表 / 各分组书籍数
+    Q_PROPERTY(QString shelfGroup READ shelfGroup WRITE setShelfGroup NOTIFY shelfChanged)
+    Q_PROPERTY(QStringList bookGroups READ bookGroups NOTIFY bookGroupsChanged)
+    Q_PROPERTY(QVariantList shelfGroupCounts READ shelfGroupCounts NOTIFY shelfChanged)
+    // 缓存管理（对应 legado 缓存书籍列表）
+    Q_PROPERTY(QVariantList cacheBooks READ cacheBooks NOTIFY cacheChanged)
+    Q_PROPERTY(QString cacheTotalText READ cacheTotalText NOTIFY cacheChanged)
+    // 阅读记录与统计（对应 legado ReadRecord）
+    Q_PROPERTY(QVariantList readingStats READ readingStats NOTIFY readingStatsChanged)
+
+    // RSS 订阅
+    Q_PROPERTY(QVariantList rssSources READ rssSourcesList NOTIFY rssSourcesChanged)
+    Q_PROPERTY(QVariantList rssArticles READ rssArticlesList NOTIFY rssChanged)
+    Q_PROPERTY(QVariantList rssStarred READ rssStarredList NOTIFY rssStarredChanged)
+    Q_PROPERTY(QString rssSort READ rssSort WRITE setRssSort NOTIFY rssSourcesChanged)
+    Q_PROPERTY(bool rssLoading READ rssLoading NOTIFY rssChanged)
+    Q_PROPERTY(QString rssMessage READ rssMessage NOTIFY rssChanged)
+    Q_PROPERTY(QString rssCurrentSource READ rssCurrentSource NOTIFY rssChanged)
+    Q_PROPERTY(QString rssArticleContent READ rssArticleContent NOTIFY rssArticleChanged)
+
+    Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    // 书源规则调试输出（搜索 / 目录 / 正文逐项预览）
+    Q_PROPERTY(QString sourceDebugText READ sourceDebugText NOTIFY sourceDebugChanged)
+    Q_PROPERTY(bool sourceDebugging READ sourceDebugging NOTIFY sourceDebugChanged)
+    Q_PROPERTY(QString currentBookName READ currentBookName NOTIFY readerChanged)
+    Q_PROPERTY(QString currentChapterTitle READ currentChapterTitle NOTIFY readerChanged)
+    Q_PROPERTY(QString currentContent READ currentContent NOTIFY readerChanged)
+    Q_PROPERTY(int currentChapterIndex READ currentChapterIndex NOTIFY readerChanged)
+    Q_PROPERTY(int chapterCount READ chapterCount NOTIFY readerChanged)
+    Q_PROPERTY(int progress READ progress NOTIFY readerChanged)
+    Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY readerChanged)
+    Q_PROPERTY(QString theme READ theme WRITE setTheme NOTIFY readerChanged)
+    Q_PROPERTY(QStringList themes READ themes CONSTANT)
+    Q_PROPERTY(QStringList searchHistory READ searchHistory NOTIFY searchHistoryChanged)
+    Q_PROPERTY(QString dataDir READ dataDir CONSTANT)
+    Q_PROPERTY(double lineHeight READ lineHeight WRITE setLineHeight NOTIFY readerChanged)
+    Q_PROPERTY(int paragraphIndent READ paragraphIndent WRITE setParagraphIndent NOTIFY readerChanged)
+    Q_PROPERTY(int brightness READ brightness WRITE setBrightness NOTIFY readerChanged)
+    Q_PROPERTY(ReadConfig *readConfig READ readConfig CONSTANT)
+    Q_PROPERTY(TtsController *tts READ tts CONSTANT)
+    Q_PROPERTY(QVariantList bookmarks READ bookmarks NOTIFY bookmarksChanged)
+    Q_PROPERTY(bool downloading READ downloading NOTIFY downloadingChanged)
+
+public:
+    explicit AppController(QObject *parent = nullptr);
+
+    BookListModel *shelf() { return &m_shelf; }
+    SearchListModel *searchResults() { return &m_search; }
+    SearchListModel *exploreResults() { return &m_explore; }
+    ChapterListModel *chapters() { return &m_chapters; }
+    SourceListModel *sources() { return &m_sources; }
+    ReplaceRuleListModel *replaceRules() { return &m_replaceRules; }
+    ReadConfig *readConfig() const { return m_readConfig; }
+    TtsController *tts() const { return m_tts; }
+    QVariantList bookmarks() const { return m_bookmarks; }
+
+    QVariantList exploreSources() const { return m_exploreSources; }
+    bool exploreLoading() const { return m_exploreLoading; }
+    bool exploreHasMore() const { return m_exploreHasMore; }
+    QString exploreMessage() const { return m_exploreMessage; }
+    QString shelfSort() const { return m_shelfSort; }
+    void setShelfSort(const QString &sort);
+    bool shelfGrid() const { return m_shelfGrid; }
+    void setShelfGrid(bool grid);
+    QString shelfGroup() const { return m_shelfGroup; }
+    void setShelfGroup(const QString &group);
+    QStringList bookGroups() const;
+    QVariantList shelfGroupCounts() const;
+    QVariantList cacheBooks() const { return m_cacheBooks; }
+    QString cacheTotalText() const { return m_cacheTotalText; }
+    QVariantList readingStats() const;
+
+    QVariantList rssSourcesList() const { return m_rssSources; }
+    QVariantList rssArticlesList() const { return m_rssArticles; }
+    QVariantList rssStarredList() const { return m_rssStarred; }
+    QString rssSort() const { return m_rssSort; }
+    void setRssSort(const QString &sort);
+    bool rssLoading() const { return m_rssLoading; }
+    QString rssMessage() const { return m_rssMessage; }
+    QString rssCurrentSource() const { return m_rssSourceUrl; }
+    QString rssArticleContent() const { return m_rssArticleContent; }
+
+    QString statusMessage() const { return m_status; }
+    bool busy() const { return m_busy; }
+    QString sourceDebugText() const { return m_sourceDebugText; }
+    bool sourceDebugging() const { return m_sourceDebugging; }
+    bool downloading() const { return m_downloading; }
+    QString currentBookName() const { return m_currentBookName; }
+    QString currentChapterTitle() const { return m_currentChapterTitle; }
+    QString currentContent() const { return m_currentContent; }
+    int currentChapterIndex() const { return m_currentChapterIndex; }
+    int chapterCount() const { return m_chaptersList.size(); }
+    int progress() const { return m_progress; }
+    int fontSize() const { return m_fontSize; }
+    void setFontSize(int size);
+    QString theme() const { return m_theme; }
+    void setTheme(const QString &theme);
+    double lineHeight() const { return m_lineHeight; }
+    void setLineHeight(double value);
+    int paragraphIndent() const { return m_paragraphIndent; }
+    void setParagraphIndent(int value);
+    int brightness() const { return m_brightness; }
+    void setBrightness(int value);
+    QStringList themes() const { return {QStringLiteral("paper"), QStringLiteral("sepia"),
+                                         QStringLiteral("green"), QStringLiteral("dark")}; }
+    QStringList searchHistory() const;
+    QString dataDir() const;
+
+    Q_INVOKABLE void importLocalBook(const QString &path);
+    Q_INVOKABLE void importBookFromUrl(const QString &url);
+    // Android 文件关联：处理外部「用 FuruiReader 打开 TXT」的待导入文件
+    Q_INVOKABLE void checkIncomingBook();
+    // TXT 目录规则（legado txtTocRule）
+    Q_INVOKABLE QString localTocRegex() const;
+    Q_INVOKABLE void setLocalTocRegex(const QString &pattern);
+    Q_INVOKABLE void importSourcesFromFile(const QString &path);
+    Q_INVOKABLE void importSourcesFromUrl(const QString &url);
+    Q_INVOKABLE void importSourcesFromText(const QString &text);
+    Q_INVOKABLE void exportSources(const QString &path);
+    Q_INVOKABLE void setSourceEnabled(const QString &url, bool enabled);
+    Q_INVOKABLE void removeSource(const QString &url);
+
+    // 书源可视化编辑（字段与 legado 书源 JSON 同构）
+    Q_INVOKABLE QVariantMap sourceFields(int row) const;
+    Q_INVOKABLE bool saveSourceFields(int row, const QVariantMap &fields);
+    Q_INVOKABLE bool addSourceFromFields(const QVariantMap &fields);
+    // 书源规则调试：按搜索 → 目录 → 正文链路逐项输出
+    Q_INVOKABLE void debugSource(int row, const QString &key);
+
+    // 正文替换净化规则
+    Q_INVOKABLE QVariantMap replaceRuleAt(int row) const;
+    Q_INVOKABLE void addReplaceRule(const QVariantMap &fields);
+    Q_INVOKABLE void updateReplaceRule(int row, const QVariantMap &fields);
+    Q_INVOKABLE void removeReplaceRule(int row);
+    Q_INVOKABLE void setReplaceRuleEnabled(int row, bool enabled);
+    Q_INVOKABLE QString previewReplace(const QString &text, const QString &pattern,
+                                       const QString &replacement, bool isRegex);
+    Q_INVOKABLE void importReplaceRulesFromText(const QString &text);
+    Q_INVOKABLE QString exportReplaceRulesJson() const;
+
+    Q_INVOKABLE void search(const QString &key);
+    Q_INVOKABLE void clearSearch();
+    Q_INVOKABLE QVariantMap searchBookAt(int row) const;
+    Q_INVOKABLE void addSearchBookToShelf(int row);
+    // 发现（对应 legado 发现页 / ExploreShowActivity）
+    Q_INVOKABLE QVariantList exploreCategories(const QString &sourceUrl) const;
+    Q_INVOKABLE void exploreBooks(const QString &sourceUrl, const QString &categoryUrl);
+    Q_INVOKABLE void exploreMore();
+    Q_INVOKABLE QVariantMap exploreBookAt(int row) const;
+    Q_INVOKABLE void addExploreBookToShelf(int row);
+    // 搜索结果 / 发现结果统一的加入书架入口
+    Q_INVOKABLE void addBookToShelf(const QString &url, const QString &origin);
+    Q_INVOKABLE void openBook(const QString &url, const QString &origin = QString());
+    Q_INVOKABLE void openShelfBook(int row);
+    Q_INVOKABLE QVariantMap shelfBookAt(int row) const;
+    Q_INVOKABLE void removeBook(const QString &url);
+    // 书架：置顶、单本更新、更新全部
+    Q_INVOKABLE void topBook(const QString &url);
+    Q_INVOKABLE void updateBook(const QString &url);
+    Q_INVOKABLE void updateShelf();
+    // 书籍信息编辑（对应 legado BookInfoEditDialog）+ 删除（含缓存）
+    Q_INVOKABLE QVariantMap bookInfo(const QString &url) const;
+    Q_INVOKABLE bool saveBookInfo(const QString &url, const QVariantMap &fields);
+    Q_INVOKABLE void deleteBook(const QString &url);
+    // 书架批量管理：分组、批量移动、批量删除
+    Q_INVOKABLE void addBookGroup(const QString &name);
+    Q_INVOKABLE void removeBookGroup(const QString &name);
+    Q_INVOKABLE void setBookGroup(const QString &url, const QString &group);
+    Q_INVOKABLE void moveBooksToGroup(const QStringList &urls, const QString &group);
+    Q_INVOKABLE void removeBooks(const QStringList &urls);
+    // 阅读缓存管理
+    Q_INVOKABLE void refreshCacheStats();
+    Q_INVOKABLE void clearBookCache(const QString &url);
+    Q_INVOKABLE void clearAllCache();
+    // 阅读时长统计：进入/离开阅读页时调用
+    Q_INVOKABLE void beginReading();
+    Q_INVOKABLE void endReading();
+    Q_INVOKABLE void clearReadingStats();
+    // 数据备份 / 恢复（JSON 单文件，覆盖书籍、书源、订阅、净化规则与阅读设置）
+    Q_INVOKABLE QString backupData();
+    Q_INVOKABLE bool restoreBackup();
+    // RSS 订阅
+    Q_INVOKABLE void importRssSourcesFromText(const QString &text);
+    Q_INVOKABLE void importRssSourcesFromUrl(const QString &url);
+    Q_INVOKABLE void removeRssSource(const QString &url);
+    Q_INVOKABLE void setRssSourceEnabled(const QString &url, bool enabled);
+    Q_INVOKABLE void openRssSource(const QString &url);
+    Q_INVOKABLE void refreshRssSource();
+    Q_INVOKABLE void markRssAllRead();
+    Q_INVOKABLE QVariantMap rssArticleAt(int row) const;
+    Q_INVOKABLE void openRssArticle(int row);
+    Q_INVOKABLE void toggleRssStar(int row);
+    // 订阅：收藏（星标）列表与来源编辑
+    Q_INVOKABLE void loadRssStarred();
+    Q_INVOKABLE void openRssStarredArticle(int row);
+    Q_INVOKABLE void unstarRssArticle(int row);
+    Q_INVOKABLE QVariantMap rssSourceFields(const QString &url) const;
+    Q_INVOKABLE bool saveRssSourceFields(const QString &url, const QVariantMap &fields);
+
+    Q_INVOKABLE void loadChapter(int index);
+    Q_INVOKABLE void nextChapter();
+    Q_INVOKABLE void prevChapter();
+    Q_INVOKABLE void setProgress(int percent);
+    Q_INVOKABLE void clearStatus();
+
+    // 分页排版（对应 legado ChapterProvider）：QML 传页面可用尺寸，返回分页行数据
+    Q_INVOKABLE QJsonArray paginate(double width, double height) const;
+    // 章节段落列表（供朗读；与分页段落号一致）
+    Q_INVOKABLE QStringList chapterParagraphs() const;
+    // 全文搜索：扫描当前书缓存正文
+    Q_INVOKABLE QVariantList searchInBook(const QString &keyword);
+
+    // 书签（对应 legado Bookmark）
+    Q_INVOKABLE void addBookmark(const QString &text);
+    Q_INVOKABLE void removeBookmark(int row);
+    Q_INVOKABLE void gotoBookmark(int row);
+
+    // 换源（对应 legado ChangeBookSourceDialog）：按当前书名多源搜索同名书
+    Q_INVOKABLE void searchForChangeSource();
+    // 用搜索结果 row 对应的源替换当前书，保留阅读进度并重载
+    Q_INVOKABLE void changeSource(int row);
+
+    // 全书缓存（对应 legado 下载）：逐章抓取未缓存正文
+    Q_INVOKABLE void downloadAllChapters();
+    Q_INVOKABLE void cancelDownload();
+    // 导出当前书为 TXT（缓存正文 + 本地书直读），返回文件路径（失败返回空）
+    Q_INVOKABLE QString exportBookTxt();
+
+signals:
+    void statusChanged();
+    void busyChanged();
+    void readerChanged();
+    void searchHistoryChanged();
+    void openReaderRequested();
+    void bookmarksChanged();
+    void downloadProgress(int done, int total);
+    void downloadingChanged();
+    void exploreChanged();
+    void exploreSourcesChanged();
+    void shelfChanged();
+    void bookGroupsChanged();
+    void cacheChanged();
+    void readingStatsChanged();
+    void rssSourcesChanged();
+    void rssChanged();
+    void rssArticleChanged();
+    void rssStarredChanged();
+    void sourceDebugChanged();
+
+private:
+    void setStatus(const QString &text);
+    void setBusy(bool busy);
+    void refreshShelf();
+    void refreshSources();
+    void refreshExploreSources();
+    void fetchExplorePage();
+    void parseExplorePage(const BookSource &source, const QString &html,
+                          const QString &baseUrl, int page);
+    // 解析书源 exploreUrl（文本 `标题::地址` 或 JSON 数组）为分类列表
+    QVariantList parseExploreKinds(const BookSource &source) const;
+    // 发现地址里的变量替换（page / source.*），不做百分号编码
+    QString resolveExploreUrl(const BookSource &source, const QString &url, int page) const;
+    void updateNextBook();
+    void refreshRssSources();
+    void loadRssArticles();
+    void openRssArticleByKey(const QString &origin, const QString &link);
+    void parseRssFeed(const RssSource &source, const QString &body, const QString &baseUrl);
+    void startSearch(const QString &key, bool trackHistory);
+    void parseRemoteSearch(const QString &key, const BookSource &source, const QString &html);
+    void parseToc(const Book &book, const QByteArray &data);
+    void parseRemoteContent(const Book &book, const Chapter &chapter, const QByteArray &data);
+    // Content 规则 → 纯文本（换源/缓存共用）
+    QString extractContent(const BookSource &source, const Book &book,
+                           const Chapter &chapter, const QByteArray &data) const;
+    void downloadNext();
+    // 阅读时预取后续章节正文，加快翻到下一章的速度
+    void prefetchChapters(int fromIndex, int count);
+    void prefetchNext();
+    QVector<Chapter> loadCachedToc(const Book &book) const;
+    void saveCachedToc(const Book &book, const QVector<Chapter> &chapters) const;
+    QString loadCachedContent(const Chapter &chapter) const;
+    void saveCachedContent(const Chapter &chapter, const QString &text) const;
+    QString cacheKey(const QString &url) const;
+    void applyProgressToBook();
+    QString applyTitleRules(const QString &title, const QString &sourceUrl) const;
+    QString applyContentRules(const QString &text, const QString &sourceUrl) const;
+    Q_INVOKABLE void refreshReplaceRules();
+    // 简繁转换等全局正文设置变更后重载当前章节正文
+    Q_INVOKABLE void refreshReadingContent();
+    void loadBookmarks();
+
+    BookListModel m_shelf;
+    SearchListModel m_search;
+    SearchListModel m_explore;
+    QVariantList m_exploreSources;
+    QVector<Book> m_exploreBooks;
+    QString m_exploreSourceUrl;
+    QString m_exploreCategoryUrl;
+    int m_explorePage = 1;
+    bool m_exploreLoading = false;
+    bool m_exploreHasMore = true;
+    bool m_explorePaged = false;    // 分类地址带 {{page}} 时才允许加载更多
+    QString m_exploreMessage;
+    QString m_shelfSort = QStringLiteral("recent");
+    bool m_shelfGrid = true;
+    QString m_shelfGroup;                 // 空 = 全部分组
+    QVariantList m_cacheBooks;
+    QString m_cacheTotalText;
+    QElapsedTimer m_readingTimer;         // 本次阅读计时
+    QString m_readingBookUrl;
+    QString m_readingBookName;
+    // 分组名 ↔ 持久化的整型 group（0 = 未分组，与 legado Book.group 对齐）
+    int ensureGroupIndex(const QString &name);
+    QString groupName(int group) const;
+    void saveBookGroups(const QStringList &names);
+    QVariantList m_rssSources;
+    QVariantList m_rssArticles;
+    QVariantList m_rssStarred;
+    QString m_rssSort = QStringLiteral("custom");
+    QString m_rssSourceUrl;
+    bool m_rssLoading = false;
+    QString m_rssMessage;
+    QString m_rssArticleContent;
+    QStringList m_updateQueue;      // 待更新的在线书 url
+    int m_updateTotal = 0;
+    int m_updateDone = 0;
+    int m_updateFound = 0;
+    ChapterListModel m_chapters;
+    SourceListModel m_sources;
+    ReplaceRuleListModel m_replaceRules;
+    ReadConfig *m_readConfig = nullptr;
+    TtsController *m_tts = nullptr;
+    QVariantList m_bookmarks;
+
+    QVector<Book> m_searchBooks;
+    QVector<Chapter> m_chaptersList;
+    Book m_currentBook;
+    QString m_currentBookName;
+    QString m_currentChapterTitle;
+    QString m_currentContent;
+    QString m_rawContent;          // 净化前正文，规则变更后可即时重算
+    int m_currentChapterIndex = -1;
+    int m_progress = 0;
+    int m_fontSize = 22;
+    double m_lineHeight = 1.7;
+    int m_paragraphIndent = 0;
+    int m_brightness = 100;
+    QString m_theme = QStringLiteral("paper");
+    QString m_status;
+    bool m_busy = false;
+    QString m_sourceDebugText;
+    bool m_sourceDebugging = false;
+    void appendSourceDebug(const QString &line);
+    int m_pendingSearches = 0;
+    bool m_changeSourceMode = false;   // 换源搜索：仅保留与当前书同名的结果
+    QString m_changeSourceAuthor;      // 换源：当前书作者（同名优先）
+    bool m_downloading = false;        // 全书缓存进行中
+    bool m_downloadCancelled = false;
+    int m_downloadCursor = 0;          // 下一章待抓取下标
+    QVector<Chapter> m_prefetchQueue;
+    BookSource m_prefetchSource;
+    QString m_prefetchBookUrl;
+    int m_prefetchToken = 0;
+    QString m_localBookUrl;
+    QString m_localText;
+};
