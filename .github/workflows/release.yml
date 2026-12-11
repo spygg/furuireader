@@ -1,8 +1,10 @@
 name: Build & Release
 
-# 推 v* 标签即构建 Windows 桌面包 + Android APK，并由独立 release job 汇总发布
-# GitHub Release（应用内「在线升级」读 /repos/spygg/furuireader/releases/latest，
-# 所以必须打 tag 发 Release，APK 资产名固定为 FuruiReader-android-arm64-v8a.apk）。
+# 推 v* 标签即构建三个桌面产物（Windows / Linux / macOS）+ Android APK，并由独立
+# release job 汇总发布 GitHub Release（应用内「在线升级」读
+# /repos/spygg/furuireader/releases/latest，所以必须打 tag 发 Release，且资产名固定：
+# FuruiReader-windows-x64.zip / FuruiReader-linux-x86_64.AppImage /
+# FuruiReader-macos-x86_64.zip / FuruiReader-android-arm64-v8a.apk）。
 # workflow_dispatch（手动）只产出 workflow artifacts，方便先验证流水线再打 tag。
 on:
   push:
@@ -123,6 +125,195 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-x64
+          path: ${{ env.ARTIFACT }}
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux (x86_64)
+    runs-on: ubuntu-22.04
+    env:
+      QT_VERSION: '6.11.1'
+      ARTIFACT: FuruiReader-linux-x86_64.AppImage
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Qt ${{ env.QT_VERSION }} (mirror)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends p7zip-full
+          bash src/scripts/install_qt_mirror.sh \
+            --version "$QT_VERSION" \
+            --components DesktopLinux \
+            --outdir "${{ runner.temp }}/Qt"
+          QTDIR="${{ runner.temp }}/Qt/$QT_VERSION/gcc_64"
+          test -d "$QTDIR" || { echo "::error::Qt kit 目录不存在: $QTDIR"; exit 1; }
+          echo "QT_ROOT_DIR=$QTDIR" >> "$GITHUB_ENV"
+          echo "$QTDIR/bin" >> "$GITHUB_PATH"
+
+      # Qt 6.11 的 libQt6Multimedia 在 Linux 上链了 PulseAudio 与 ALSA；xcb 平台插件
+      # 还需要这些 xcb 运行库，否则链接期/打包期报 undefined reference 或 ERROR 退出。
+      - name: Install Linux runtime deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libxkbcommon-x11-0 libxcb-xinerama0 libxcb-cursor0 \
+            libpulse-dev libasound2-dev \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xkb1 libxcb-xfixes0 libxcb-sync1 libxcb-shm0 \
+            desktop-file-utils patchelf file wget
+
+      - name: Configure (CMake)
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake -S src -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" 2>&1 | tee configure.log \
+            || { echo "::error::CMake 配置失败"; tail -30 configure.log | sed 's/^/::error::configure | /'; exit 1; }
+
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config Release --parallel 2>&1 | tee build.log \
+            || { echo "::error::编译失败（下面是被转成 annotation 的关键错误行）"
+                 grep -n -E 'error:|Error [0-9]|undefined reference|No rule to make|ninja: build stopped|c\+\+: fatal' build.log \
+                   | tail -12 | sed 's/^/::error::/'
+                 exit 1; }
+
+      # linuxdeploy + qt 插件打包 AppImage（runner 无 FUSE，三个工具都解包后跑 AppRun）
+      - name: Deploy (linuxdeploy → AppImage)
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec > >(tee -a deploy_linux.log) 2>&1
+          trap 'rc=$?; echo "::error::Deploy (Linux) 失败（exit $rc），最后的关键行："
+                grep -n -E "error|Error|ERROR|not found|No such file|cannot|failed" deploy_linux.log \
+                  | tail -10 | sed "s/^/::error::/" || true' ERR
+          # 只保留 SQLite 驱动：项目不用 SQL，其他驱动依赖 runner 上没有的库会让插件扫描失败
+          find "$QT_ROOT_DIR/plugins/sqldrivers" -type f ! -name 'libqsqlite.so' -delete 2>/dev/null || true
+          wget --tries=5 --retry-connrefused --waitretry=5 --timeout=30 \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          wget --tries=5 --retry-connrefused --waitretry=5 --timeout=30 \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/1-alpha-20240109-1/linuxdeploy-plugin-qt-x86_64.AppImage
+          wget --tries=5 --retry-connrefused --waitretry=5 --timeout=30 \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          test -s linuxdeploy-x86_64.AppImage
+
+          chmod +x *.AppImage
+          for f in linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage appimagetool-x86_64.AppImage; do
+            ./$f --appimage-extract >/dev/null
+            mv squashfs-root "${f%.AppImage}.dir"
+          done
+          # linuxdeploy 会在当前目录优先找 *-plugin-*.AppImage 并直接执行，无 FUSE 会失败，
+          # 所以把 AppImage 移走，只用解包后的 AppRun
+          mkdir -p .deploy_tools
+          mv *.AppImage .deploy_tools/
+          cp linuxdeploy-plugin-qt-x86_64.dir/AppRun linuxdeploy-plugin-qt-x86_64.dir/linuxdeploy-plugin-qt
+          cp appimagetool-x86_64.dir/AppRun appimagetool-x86_64.dir/appimagetool
+          chmod +x linuxdeploy-x86_64.dir/AppRun linuxdeploy-plugin-qt-x86_64.dir/linuxdeploy-plugin-qt appimagetool-x86_64.dir/appimagetool
+          export PATH="$PWD/linuxdeploy-plugin-qt-x86_64.dir:$PWD/appimagetool-x86_64.dir:$PATH"
+
+          mkdir -p AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          # 用 printf 而不是 heredoc：YAML 块标量会把缩进带进文件内容，.desktop 不允许行首空格
+          printf '%s\n' \
+            '[Desktop Entry]' \
+            'Type=Application' \
+            'Name=FuruiReader' \
+            'Comment=QML novel reader (福瑞阅读)' \
+            'Exec=FuruiReader' \
+            'Icon=FuruiReader' \
+            'Categories=Office;Viewer;' \
+            > AppDir/usr/share/applications/FuruiReader.desktop
+          cp src/ui/icons/app.png AppDir/usr/share/icons/hicolor/256x256/apps/FuruiReader.png
+
+          export QMAKE="$QT_ROOT_DIR/bin/qmake"
+          export QML_SOURCES_PATHS="$PWD/src/ui/qml"
+          ./linuxdeploy-x86_64.dir/AppRun --appdir AppDir --executable build/FuruiReader \
+            --desktop-file AppDir/usr/share/applications/FuruiReader.desktop \
+            --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/FuruiReader.png \
+            --plugin qt --output appimage
+          APPIMAGE=$(ls FuruiReader*.AppImage | head -1)
+          mv "$APPIMAGE" "$ARTIFACT"
+          test -f "$ARTIFACT"
+
+      - name: Upload build artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: ${{ env.ARTIFACT }}
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS (x86_64)
+    runs-on: macos-15-intel
+    env:
+      QT_VERSION: '6.11.1'
+      ARTIFACT: FuruiReader-macos-x86_64.zip
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # macOS runner 自带 p7zip 但不一定有 7z 命令，镜像脚本需要它
+      - name: Install 7-Zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v 7z >/dev/null 2>&1 && ! command -v 7za >/dev/null 2>&1; then
+            brew install p7zip
+          fi
+
+      - name: Install Qt ${{ env.QT_VERSION }} (mirror)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash src/scripts/install_qt_mirror.sh \
+            --version "$QT_VERSION" \
+            --components DesktopMac \
+            --outdir "${{ runner.temp }}/Qt"
+          QTDIR="${{ runner.temp }}/Qt/$QT_VERSION/macos"
+          test -d "$QTDIR" || { echo "::error::Qt kit 目录不存在: $QTDIR"; exit 1; }
+          echo "QT_ROOT_DIR=$QTDIR" >> "$GITHUB_ENV"
+          echo "$QTDIR/bin" >> "$GITHUB_PATH"
+
+      - name: Configure (CMake)
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake -S src -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 2>&1 | tee configure.log \
+            || { echo "::error::CMake 配置失败"; tail -30 configure.log | sed 's/^/::error::configure | /'; exit 1; }
+
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config Release --parallel 2>&1 | tee build.log \
+            || { echo "::error::编译失败（下面是被转成 annotation 的关键错误行）"
+                 grep -n -E 'error:|Error [0-9]|undefined reference|No rule to make|ninja: build stopped|c\+\+: fatal' build.log \
+                   | tail -12 | sed 's/^/::error::/'
+                 exit 1; }
+
+      - name: Deploy (macdeployqt)
+        shell: bash
+        run: |
+          set -o pipefail
+          test -d build/FuruiReader.app || { echo "::error::未生成 FuruiReader.app"; ls -la build; exit 1; }
+          # QML 打包在 qrc 里，macdeployqt 必须靠 -qmldir 才知道要复制哪些 QtQuick 模块
+          macdeployqt build/FuruiReader.app -qmldir="$PWD/src/ui/qml" -verbose=1
+          test -d build/FuruiReader.app/Contents/Frameworks
+          ditto -c -k --sequesterRsrc --keepParent build/FuruiReader.app "$ARTIFACT"
+          ls -la "$ARTIFACT"
+
+      - name: Upload build artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x86_64
           path: ${{ env.ARTIFACT }}
           if-no-files-found: error
 
@@ -267,11 +458,13 @@ jobs:
   # 各 job 只上传 artifacts，由这一个 job 统一发 Release（并发上传同一 release 会互相覆盖）
   release:
     name: Publish release
-    needs: [build-windows, build-android, manifest]
+    needs: [build-windows, build-linux, build-macos, build-android, manifest]
     if: >-
       always() && !cancelled() &&
       startsWith(github.ref, 'refs/tags/') &&
       needs.build-windows.result == 'success' &&
+      needs.build-linux.result == 'success' &&
+      needs.build-macos.result == 'success' &&
       needs['build-android'].result == 'success' &&
       needs.manifest.result == 'success'
     runs-on: ubuntu-22.04
@@ -289,14 +482,16 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          find . -type f \( -name '*.zip' -o -name '*.apk' \) -print0 \
+          find . -type f \( -name '*.zip' -o -name '*.AppImage' -o -name '*.apk' \) -print0 \
             | sort -z | while IFS= read -r -d '' file; do
                 (cd "$(dirname "$file")" && sha256sum "$(basename "$file")")
               done > SHA256SUMS
           expected="$(printf '%s\n' \
             FuruiReader-windows-x64.zip \
+            FuruiReader-linux-x86_64.AppImage \
+            FuruiReader-macos-x86_64.zip \
             FuruiReader-android-arm64-v8a.apk | sort)"
-          actual="$(find . -type f \( -name '*.zip' -o -name '*.apk' \) -printf '%f\n' | sort)"
+          actual="$(find . -type f \( -name '*.zip' -o -name '*.AppImage' -o -name '*.apk' \) -printf '%f\n' | sort)"
           if [ "$actual" != "$expected" ]; then
             echo "::error::Release 资产集合不完整或重名"
             printf 'Expected:\n%s\nActual:\n%s\n' "$expected" "$actual"
@@ -310,6 +505,7 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/*/*.zip
+            release-assets/*/*.AppImage
             release-assets/*/*.apk
             release-assets/SHA256SUMS
         env:

@@ -116,7 +116,7 @@ void UpdateChecker::finishCheckFromJson(const QByteArray &data)
     m_latestVersion = tag;
     m_releaseNotes = root.value(QStringLiteral("body")).toString().trimmed();
 
-    // 按平台挑资产：Android 取 apk（优先 arm64），桌面取 zip
+    // 按平台挑资产：Android 取 apk（优先 arm64），桌面按平台后缀 + 平台关键字挑
     const QJsonArray assets = root.value(QStringLiteral("assets")).toArray();
     QString url, name;
     for (const QJsonValue &v : assets) {
@@ -125,18 +125,31 @@ void UpdateChecker::finishCheckFromJson(const QByteArray &data)
         const QString u = a.value(QStringLiteral("browser_download_url")).toString();
         if (n.isEmpty() || u.isEmpty())
             continue;
+        const QString lower = n.toLower();
 #if defined(Q_OS_ANDROID)
-        if (!n.endsWith(QStringLiteral(".apk"), Qt::CaseInsensitive))
+        if (!lower.endsWith(QStringLiteral(".apk")))
             continue;
-        if (name.isEmpty() || n.contains(QStringLiteral("arm64"), Qt::CaseInsensitive)) {
+        if (name.isEmpty() || lower.contains(QStringLiteral("arm64"))) {
             name = n;
             url = u;
         }
 #else
-        if (!n.endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive)
-            && !n.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive))
+#  if defined(Q_OS_WIN)
+        const QString platformKey = QStringLiteral("windows");
+        if (!lower.endsWith(QStringLiteral(".zip")) && !lower.endsWith(QStringLiteral(".exe")))
             continue;
-        if (name.isEmpty()) {
+#  elif defined(Q_OS_MACOS)
+        const QString platformKey = QStringLiteral("macos");
+        if (!lower.endsWith(QStringLiteral(".zip")) && !lower.endsWith(QStringLiteral(".dmg")))
+            continue;
+#  else
+        const QString platformKey = QStringLiteral("linux");
+        if (!lower.endsWith(QStringLiteral(".appimage")) && !lower.endsWith(QStringLiteral(".tar.gz"))
+            && !lower.endsWith(QStringLiteral(".zip")))
+            continue;
+#  endif
+        // 同一个 Release 里有多个平台包，优先选名字带当前平台关键字的那个
+        if (name.isEmpty() || (lower.contains(platformKey) && !name.toLower().contains(platformKey))) {
             name = n;
             url = u;
         }

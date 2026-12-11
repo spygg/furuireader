@@ -20,13 +20,17 @@
 #   # 产物：<outdir>/<version>/gcc_64   （Android 交叉编译的 QT_HOST_PATH）
 #   install_qt_mirror.sh --version 6.11.1 --outdir "$RUNNER_TEMP/Qt" --components DesktopWindows
 #   # 产物：<outdir>/<version>/mingw_64 （Windows 桌面 kit）
+#   install_qt_mirror.sh --version 6.11.1 --outdir "$RUNNER_TEMP/Qt" --components DesktopLinux
+#   # 产物：<outdir>/<version>/gcc_64   （Linux 桌面 kit）
+#   install_qt_mirror.sh --version 6.11.1 --outdir "$RUNNER_TEMP/Qt" --components DesktopMac
+#   # 产物：<outdir>/<version>/macos    （macOS 桌面 kit）
 #
 # 组件（逗号分隔，默认 Android,Multimedia,WebSockets,Speech）：
 #   Android / Multimedia / WebSockets / Speech  本项目的 Android 依赖
 #     （Multimedia 供 Edge TTS 播放，WebSockets 供 Edge TTS 连接，
 #      Speech 供系统 TTS 朗读）
 #   HostLinux                                   Linux host kit（QT_HOST_PATH）
-#   DesktopWindows                              MinGW 桌面 kit 及同样三个 addon
+#   DesktopWindows / DesktopLinux / DesktopMac  三个桌面 kit 及同样三个 addon
 # ============================================================================
 set -euo pipefail
 
@@ -206,6 +210,28 @@ for c in $(echo "$COMPONENTS" | tr ',' ' '); do
                 die "未找到 qmlcachegen（bin/ 与 libexec/ 都没有），host kit 安装不完整"
             fi
             ;;
+        DesktopLinux)
+            # Linux 桌面 kit：解包目标 <ver>/gcc_64。
+            LG="$MIRROR/linux_x64/desktop/qt6_$NO_DOTS/qt6_${NO_DOTS}"
+            LDIR="$OUTDIR/$VERSION/gcc_64"
+            install_group "$LG" "qt.qt6.$NO_DOTS.linux_gcc_64" "$LDIR"
+            install_group "$LG" "qt.qt6.$NO_DOTS.addons.qtmultimedia.linux_gcc_64" "$LDIR"
+            install_group "$LG" "qt.qt6.$NO_DOTS.addons.qtwebsockets.linux_gcc_64" "$LDIR"
+            install_group "$LG" "qt.qt6.$NO_DOTS.addons.qtspeech.linux_gcc_64" "$LDIR"
+            [ -x "$LDIR/bin/qmake" ] \
+                || { die "未找到 qmake，Linux kit 安装不完整"; }
+            ;;
+        DesktopMac)
+            # macOS kit 解包目标固定为 <ver>/macos（clang_64 只是包名）
+            MG="$MIRROR/mac_x64/desktop/qt6_$NO_DOTS/qt6_${NO_DOTS}"
+            MDIR="$OUTDIR/$VERSION/macos"
+            install_group "$MG" "qt.qt6.$NO_DOTS.clang_64" "$MDIR"
+            install_group "$MG" "qt.qt6.$NO_DOTS.addons.qtmultimedia.clang_64" "$MDIR"
+            install_group "$MG" "qt.qt6.$NO_DOTS.addons.qtwebsockets.clang_64" "$MDIR"
+            install_group "$MG" "qt.qt6.$NO_DOTS.addons.qtspeech.clang_64" "$MDIR"
+            [ -x "$MDIR/bin/macdeployqt" ] \
+                || { die "未找到 macdeployqt，macOS kit 安装不完整"; }
+            ;;
         DesktopWindows)
             # Windows 桌面 kit：win64_mingw（配套 MinGW 13.1 工具链由 CI 另装）。
             WG="$MIRROR/windows_x86/desktop/qt6_$NO_DOTS/qt6_${NO_DOTS}_mingw"
@@ -219,7 +245,7 @@ for c in $(echo "$COMPONENTS" | tr ',' ' '); do
             find "$WDIR" -name 'Qt6MultimediaConfig.cmake' | grep -q . \
                 || { die "未找到 Qt6MultimediaConfig.cmake"; }
             ;;
-        *) die "未知组件 '$c'（支持: Android, Multimedia, WebSockets, Speech, HostLinux, DesktopWindows）" ;;
+        *) die "未知组件 '$c'（支持: Android, Multimedia, WebSockets, Speech, HostLinux, DesktopWindows, DesktopLinux, DesktopMac）" ;;
     esac
 done
 

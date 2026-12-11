@@ -38,19 +38,35 @@ Android（需配置 Qt for Android 与 NDK，产物为 arm64-v8a APK）：
 
 产物：`bin_android_qt6/FuruiReader-android-arm64-v8a.apk`。
 
+Linux / macOS：
+
+```bash
+bash src/scripts/build_linux_qt6.sh   # 产物 bin_linux_qt6/FuruiReader
+bash src/scripts/build_macos_qt6.sh   # 产物 bin_macos_qt6/FuruiReader.app
+```
+
+三个桌面平台与 Android 的发布包由 CI 统一构建（见下节），本地脚本只用于自测。
+
 ## 发版
 
 应用内「在线升级」读 GitHub Release，所以发版必须打 tag：
 
-1. 改 `src/core/Version.h` 的 `FURUI_READER_VERSION`（如 `0.2.1`）；
+1. 改 `src/core/Version.h` 的 `FURUI_READER_VERSION`（如 `0.2.2`）；
 2. 提交并推送 `main`；
-3. 打 tag 并推送：`git tag v0.2.1 && git push origin v0.2.1`。
+3. 打 tag 并推送：`git tag v0.2.2 && git push origin v0.2.2`。
 
-`.github/workflows/release.yml` 收到 `v*` tag 后构建 Windows 桌面包与 Android APK
-（与本地同一把 debug keystore 签名，可覆盖安装），核对版本号/包名/应用名后发布
-GitHub Release，资产名固定为 `FuruiReader-windows-x64.zip` 与
-`FuruiReader-android-arm64-v8a.apk`。手动触发（workflow_dispatch）只产出 artifacts，
-不发布 Release。
+`.github/workflows/release.yml` 收到 `v*` tag 后构建四个产物并发布 GitHub Release，
+APK 与本地构建用同一把 debug keystore 签名（可覆盖安装）：
+
+| 平台 | 资产名 |
+| --- | --- |
+| Windows x64 | `FuruiReader-windows-x64.zip` |
+| Linux x86_64 | `FuruiReader-linux-x86_64.AppImage` |
+| macOS x86_64 | `FuruiReader-macos-x86_64.zip` |
+| Android arm64-v8a | `FuruiReader-android-arm64-v8a.apk` |
+
+发布前流水线会核对 Version.h 与 tag、APK 的包名 / 应用名 / versionName。手动触发
+（workflow_dispatch）只产出 artifacts，不发布 Release。
 
 ## 目录结构
 

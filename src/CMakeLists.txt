@@ -164,6 +164,16 @@ if(WIN32 AND NOT ANDROID)
     set_target_properties(FuruiReader PROPERTIES WIN32_EXECUTABLE ${FURUI_WIN32_GUI})
 endif()
 
+# macOS 必须打成 .app：macdeployqt 只接受 bundle，直接双击裸可执行文件也无法正常启动
+if(APPLE AND NOT ANDROID)
+    set_target_properties(FuruiReader PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_BUNDLE_NAME "福瑞阅读"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "cn.furui.reader"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}")
+endif()
+
 if(ANDROID)
     if(QT_VERSION_MAJOR LESS 6)
         message(FATAL_ERROR "CMake 的 Android 打包需要 Qt 6；Qt 5 Android 请用 FuruiReader.pro + qmake")
