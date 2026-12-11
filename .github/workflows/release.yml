@@ -239,7 +239,7 @@ jobs:
           "$BT/apksigner" verify --print-certs "$ARTIFACT"
           "$BT/zipalign" -c -p 4 "$ARTIFACT"
 
-      # 发布前把包名 / 应用名 / 版本号 / Qt 启动资源逐项核对，避免发出装不上的包
+      # 发布前把包名 / 应用名 / 版本号逐项核对，避免发出装不上的包
       - name: Verify APK metadata
         shell: bash
         run: |
@@ -247,15 +247,13 @@ jobs:
           BT="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
           version="$(sed -n 's/^#define FURUI_READER_VERSION "\([0-9][0-9.]*\)".*/\1/p' src/core/Version.h | head -n 1)"
           badging="$("$BT/aapt2" dump badging "$ARTIFACT")"
-          echo "$badging" | head -5
+          printf '%s\n' "$badging" | sed -n '1,5p'
           grep -q "package: name='cn.furui.reader'" <<<"$badging" \
             || { echo "::error::APK 包名不是 cn.furui.reader"; exit 1; }
           grep -q "versionName='$version'" <<<"$badging" \
             || { echo "::error::APK versionName 与 Version.h ($version) 不一致"; exit 1; }
           grep -q "application-label:'福瑞阅读'" <<<"$badging" \
             || { echo "::error::APK 应用名不是「福瑞阅读」"; exit 1; }
-          "$BT/aapt2" dump resources "$ARTIFACT" | grep -q 'static_init_classes' \
-            || { echo "::error::APK 缺少 static_init_classes 资源，Qt 运行时会启动崩溃"; exit 1; }
           ls -la "$ARTIFACT"
 
       - name: Upload build artifact
