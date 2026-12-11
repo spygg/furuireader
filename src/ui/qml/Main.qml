@@ -78,6 +78,7 @@ ApplicationWindow {
         })
     }
     function openSettings() { stack.push(settingsComp) }
+    function openSupportMe() { stack.push(supportMeComp) }
     function openCache() { stack.push(cacheComp) }
     function openReadingStats() { stack.push(readingStatsComp) }
     function openReplaceRules() { stack.push(replaceRulesComp) }
@@ -97,6 +98,7 @@ ApplicationWindow {
     Component { id: rssArticleComp; RssArticlePage { nav: shell } }
     Component { id: replaceRulesComp; ReplaceRulePage { nav: shell } }
     Component { id: settingsComp; SettingsPage { nav: shell } }
+    Component { id: supportMeComp; SupportMePage { nav: shell } }
     Component { id: cacheComp; CachePage { nav: shell } }
     Component { id: readingStatsComp; ReadingStatsPage { nav: shell } }
     Component { id: detailComp; BookDetailPage { nav: shell } }
@@ -200,6 +202,12 @@ ApplicationWindow {
                         text: "设置"; icon: "settings"
                         active: stack.currentItem && stack.currentItem.pageName === "settings"
                         onClicked: shell.openSettings()
+                    }
+                    NavButton {
+                        Layout.fillWidth: true
+                        text: "支持作者"; icon: "coffee"
+                        active: stack.currentItem && stack.currentItem.pageName === "supportme"
+                        onClicked: shell.openSupportMe()
                     }
                     Item { Layout.fillHeight: true }
                     Text {

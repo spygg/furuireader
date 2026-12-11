@@ -29,5 +29,6 @@
         <file>qml/SettingsPage.qml</file>
         <file>qml/CachePage.qml</file>
         <file>qml/ReadingStatsPage.qml</file>
+        <file>qml/SupportMePage.qml</file>
     </qresource>
 </RCC>

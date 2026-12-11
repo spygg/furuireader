@@ -361,6 +361,36 @@ Page {
 
             Rectangle {
                 Layout.fillWidth: true
+                Layout.preferredHeight: 62
+                radius: 8
+                color: uiPalette.surface
+                border.color: uiPalette.border
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 12
+                    Rectangle {
+                        width: 36; height: 36; radius: 18
+                        color: uiPalette.primaryLight
+                        GlyphIcon { anchors.centerIn: parent; name: "coffee"; size: 21; color: uiPalette.primary }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label { text: "支持作者"; color: uiPalette.text; font.pixelSize: 14; font.bold: true }
+                        Label {
+                            text: "请作者喝杯咖啡，让福瑞阅读持续更新"
+                            color: uiPalette.subText; font.pixelSize: 11
+                            elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                    }
+                    GlyphIcon { name: "chevron"; size: 17; color: uiPalette.borderStrong }
+                }
+                MouseArea { anchors.fill: parent; onClicked: nav.openSupportMe() }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
                 Layout.preferredHeight: aboutCol.implicitHeight + 24
                 radius: 8
                 color: uiPalette.surface

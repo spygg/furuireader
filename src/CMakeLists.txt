@@ -102,6 +102,8 @@ set(UI_FILES
     ui/qml/SettingsPage.qml
     ui/qml/CachePage.qml
     ui/qml/ReadingStatsPage.qml
+    ui/qml/SupportMePage.qml
+    supportme/supportme.qrc
 )
 
 add_library(FuruiCore STATIC ${CORE_FILES})
