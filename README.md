@@ -38,6 +38,20 @@ Android（需配置 Qt for Android 与 NDK，产物为 arm64-v8a APK）：
 
 产物：`bin_android_qt6/FuruiReader-android-arm64-v8a.apk`。
 
+## 发版
+
+应用内「在线升级」读 GitHub Release，所以发版必须打 tag：
+
+1. 改 `src/core/Version.h` 的 `FURUI_READER_VERSION`（如 `0.2.1`）；
+2. 提交并推送 `main`；
+3. 打 tag 并推送：`git tag v0.2.1 && git push origin v0.2.1`。
+
+`.github/workflows/release.yml` 收到 `v*` tag 后构建 Windows 桌面包与 Android APK
+（与本地同一把 debug keystore 签名，可覆盖安装），核对版本号/包名/应用名后发布
+GitHub Release，资产名固定为 `FuruiReader-windows-x64.zip` 与
+`FuruiReader-android-arm64-v8a.apk`。手动触发（workflow_dispatch）只产出 artifacts，
+不发布 Release。
+
 ## 目录结构
 
 ```
