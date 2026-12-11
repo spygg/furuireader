@@ -12,6 +12,10 @@
 - **朗读**：系统 TTS / Edge TTS，按段落高亮与跳转，语速与定时
 - **缓存**：整本缓存、阅读时后台预取后续章节
 - **RSS**：订阅源管理、文章列表与阅读
+- **开放 API**：本机/局域网 HTTP + JSON 服务，可读取当前阅读状态、书架、目录、章节正文，
+  查看与下载运行日志（`/status` `/shelf` `/chapters` `/content` `/read` `/logs` `/logs/download` `/api`）
+- **日志**：统一接管 Qt 日志（内存 2000 行 + 可选落盘 `logs/furui.log` 8MB 滚动），设置页可查看/清空，也可经 API 下载
+- **在线升级**：检查 GitHub Release → 比较版本号 → 下载更新包 → Android 经 FileProvider 拉起系统安装器
 - **其他**：全文搜索、书签、阅读统计、导出 TXT、简繁转换
 
 ## 构建

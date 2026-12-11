@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 在线升级：FileProvider 可见路径，供 UpdateChecker 把私有目录里的更新 APK
+     转成 content:// URI 交给系统安装器。
+     - files-path：应用私有 files/updates/ 里下载好的更新包；
+     - external-files-path / external-path：部分 ROM 把私有目录重定向到外部存储。 -->
+<paths>
+    <files-path name="internal_files" path="." />
+    <external-files-path name="external_app_files" path="." />
+    <external-path name="external_files" path="." />
+</paths>

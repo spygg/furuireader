@@ -1,45 +1,21 @@
 // FuruiReader - 统一 QML 入口（桌面 / Android 共用）
 #include "PlatformAdapter.h"
 #include "../core/AppController.h"
+#include "../core/Logger.h"
+#include "../core/OpenApiServer.h"
 #include "../core/Settings.h"
+#include "../core/UpdateChecker.h"
 #include "../core/Version.h"
 
 #include <QGuiApplication>
-#include <QFile>
+#include <QDir>
 #include <QIcon>
-#include <QMutex>
-#include <QMutexLocker>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
-#include <QDir>
 #include <QQuickStyle>
-#include <QTextStream>
-
-namespace {
-QMutex logMutex;
-QFile *logFile = nullptr;
-
-void fileMessageHandler(QtMsgType, const QMessageLogContext &, const QString &message)
-{
-    if (!logFile)
-        return;
-    QMutexLocker locker(&logMutex);
-    QTextStream out(logFile);
-    out << message << "\n";
-    out.flush();
-}
-} // namespace
 
 int main(int argc, char *argv[])
 {
-    // GUI 子系统在 Windows 上会吞掉 stderr；排查 QML 加载失败时置 FURUI_LOG_FILE 落盘。
-    const QByteArray logPath = qgetenv("FURUI_LOG_FILE");
-    if (!logPath.isEmpty()) {
-        logFile = new QFile(QString::fromLocal8Bit(logPath.constData()));
-        if (logFile->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
-            qInstallMessageHandler(fileMessageHandler);
-    }
-
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QGuiApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
@@ -53,9 +29,13 @@ int main(int argc, char *argv[])
 
     // 数据目录在引擎创建前初始化好，QML 第一次读 app.dataDir 就有值
     QDir().mkpath(Settings::dataDir());
+    // 接管 qDebug/qInfo/qWarning：内存环形缓冲 + 可选落盘，供设置页与 /logs 接口查看
+    Logger::install();
 
     AppController controller;
     PlatformAdapter platform;
+    OpenApiServer openApi(&controller);
+    UpdateChecker updates;
 
     // legado 使用 Material Design；显式指定样式，否则 Qt 6 在 Windows 上会选
     // 不支持 contentItem/background 自定义的原生样式。
@@ -64,6 +44,9 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
     engine.rootContext()->setContextProperty(QStringLiteral("platform"), &platform);
+    engine.rootContext()->setContextProperty(QStringLiteral("openApi"), &openApi);
+    engine.rootContext()->setContextProperty(QStringLiteral("updates"), &updates);
+    engine.rootContext()->setContextProperty(QStringLiteral("logger"), Logger::instance());
     engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
     if (engine.rootObjects().isEmpty()) {
         qWarning("[FuruiReader] QML 加载失败");

@@ -66,6 +66,9 @@ set(CORE_FILES
     core/ReadConfig.h core/ReadConfig.cpp
     core/TtsController.h core/TtsController.cpp
     core/AppController.h core/AppController.cpp
+    core/Logger.h core/Logger.cpp
+    core/OpenApiServer.h core/OpenApiServer.cpp
+    core/UpdateChecker.h core/UpdateChecker.cpp
     core/core.qrc
 )
 
