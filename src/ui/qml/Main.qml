@@ -79,6 +79,7 @@ ApplicationWindow {
     }
     function openSettings() { stack.push(settingsComp) }
     function openSupportMe() { stack.push(supportMeComp) }
+    function openFeedback() { stack.push(feedbackComp) }
     function openCache() { stack.push(cacheComp) }
     function openReadingStats() { stack.push(readingStatsComp) }
     function openReplaceRules() { stack.push(replaceRulesComp) }
@@ -99,6 +100,7 @@ ApplicationWindow {
     Component { id: replaceRulesComp; ReplaceRulePage { nav: shell } }
     Component { id: settingsComp; SettingsPage { nav: shell } }
     Component { id: supportMeComp; SupportMePage { nav: shell } }
+    Component { id: feedbackComp; FeedbackPage { nav: shell } }
     Component { id: cacheComp; CachePage { nav: shell } }
     Component { id: readingStatsComp; ReadingStatsPage { nav: shell } }
     Component { id: detailComp; BookDetailPage { nav: shell } }
@@ -209,9 +211,15 @@ ApplicationWindow {
                         active: stack.currentItem && stack.currentItem.pageName === "supportme"
                         onClicked: shell.openSupportMe()
                     }
+                    NavButton {
+                        Layout.fillWidth: true
+                        text: "意见反馈"; icon: "edit"
+                        active: stack.currentItem && stack.currentItem.pageName === "feedback"
+                        onClicked: shell.openFeedback()
+                    }
                     Item { Layout.fillHeight: true }
                     Text {
-                        text: "v0.1.0  ·  C++ / QML"
+                        text: "v" + Qt.application.version + "  ·  C++ / QML"
                         color: uiPalette.subText
                         font.pixelSize: 10
                         Layout.leftMargin: 8

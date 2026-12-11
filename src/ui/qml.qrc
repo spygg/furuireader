@@ -30,5 +30,6 @@
         <file>qml/CachePage.qml</file>
         <file>qml/ReadingStatsPage.qml</file>
         <file>qml/SupportMePage.qml</file>
+        <file>qml/FeedbackPage.qml</file>
     </qresource>
 </RCC>

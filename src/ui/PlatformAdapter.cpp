@@ -1,8 +1,14 @@
 #include "PlatformAdapter.h"
+#include "../core/Logger.h"
 #include "../core/Settings.h"
+#include "../core/Version.h"
 
+#include <QClipboard>
 #include <QColor>
 #include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
 #include <QUrl>
 
 #ifdef Q_OS_ANDROID
@@ -194,5 +200,101 @@ int PlatformAdapter::batteryLevel() const
     return -1;
 #else
     return -1;
+#endif
+}
+
+QString PlatformAdapter::attachPhoto(const QString &uri) const
+{
+    if (uri.isEmpty())
+        return QString();
+#ifdef Q_OS_ANDROID
+    // Android SAF 返回 content://，复制到 files/feedback/ 后才能经 FileProvider 发给邮件 App。
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QJniObject out = QJniObject::callStaticObjectMethod(
+        "cn/furui/reader/FuruiActivity", "copyUriToFeedback",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        QJniObject::fromString(uri).object<jstring>());
+#else
+    QAndroidJniObject out = QAndroidJniObject::callStaticObjectMethod(
+        "cn/furui/reader/FuruiActivity", "copyUriToFeedback",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        QAndroidJniObject::fromString(uri).object<jstring>());
+#endif
+    return out.toString();
+#else
+    return localPath(uri);
+#endif
+}
+
+bool PlatformAdapter::sendFeedback(const QString &body, const QStringList &photos,
+                                   bool includeLog)
+{
+    QStringList paths;
+    for (const QString &p : photos) {
+        if (!p.isEmpty() && QFile::exists(p))
+            paths.append(p);
+    }
+    if (includeLog) {
+        const QString dir = Settings::dataDir() + QStringLiteral("/feedback");
+        QDir().mkpath(dir);
+        const QString logPath = dir + QStringLiteral("/furui_log.txt");
+        QFile f(logPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(Logger::instance()->fileText().toUtf8());
+            f.close();
+            paths.append(logPath);
+        }
+    }
+
+    // 附上版本与平台，便于开发者定位问题
+    const QString fullBody = body.trimmed()
+        + QStringLiteral("\n\n---\n福瑞阅读 v%1 · %2")
+              .arg(QStringLiteral(FURUI_READER_VERSION), platformName());
+
+#ifdef Q_OS_ANDROID
+    const QString joined = paths.join(QLatin1Char('\n'));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([this, fullBody, joined] {
+        const jboolean ok = QJniObject::callStaticMethod<jboolean>(
+            "cn/furui/reader/FuruiActivity", "sendFeedback",
+            "(Ljava/lang/String;Ljava/lang/String;)Z",
+            QJniObject::fromString(fullBody).object<jstring>(),
+            QJniObject::fromString(joined).object<jstring>());
+        emit feedbackResult(ok == JNI_TRUE,
+                            ok == JNI_TRUE ? QString()
+                                           : QStringLiteral("无法启动邮件应用，请确认已安装邮件客户端"));
+    });
+#else
+    QtAndroid::runOnAndroidThread([this, fullBody, joined] {
+        const jboolean ok = QAndroidJniObject::callStaticMethod<jboolean>(
+            "cn/furui/reader/FuruiActivity", "sendFeedback",
+            "(Ljava/lang/String;Ljava/lang/String;)Z",
+            QAndroidJniObject::fromString(fullBody).object<jstring>(),
+            QAndroidJniObject::fromString(joined).object<jstring>());
+        emit feedbackResult(ok == JNI_TRUE,
+                            ok == JNI_TRUE ? QString() : QStringLiteral("无法启动邮件应用"));
+    });
+#endif
+    return true;   // 结果通过 feedbackResult 异步回传
+#else
+    // 桌面：mailto 打开默认邮件客户端；附件无法经 mailto 传递，路径放剪贴板供手动附加。
+    QUrl url(QStringLiteral("mailto:justrock@outlook.com"));
+    url.setQuery(QStringLiteral("subject=%1&body=%2")
+                     .arg(QString::fromUtf8(QUrl::toPercentEncoding(QStringLiteral("福瑞阅读反馈"))),
+                          QString::fromUtf8(QUrl::toPercentEncoding(fullBody))));
+    bool ok = QDesktopServices::openUrl(url);
+    QString msg;
+    if (ok) {
+        if (!paths.isEmpty()) {
+            QGuiApplication::clipboard()->setText(paths.join(QLatin1Char('\n')));
+            msg = QStringLiteral("已打开邮件客户端；附件路径已复制，请在邮件中手动添加");
+        } else {
+            msg = QStringLiteral("已打开邮件客户端");
+        }
+    } else {
+        msg = QStringLiteral("无法打开邮件客户端，请手动发送邮件至 justrock@outlook.com");
+    }
+    emit feedbackResult(ok, msg);
+    return ok;
 #endif
 }

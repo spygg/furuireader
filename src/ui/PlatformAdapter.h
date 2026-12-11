@@ -25,6 +25,11 @@ class PlatformAdapter : public QObject {
     Q_INVOKABLE QString localPath(const QString &url) const;
     Q_INVOKABLE void openExternal(const QString &url) const;
 
+    // 意见反馈：照片（Android SAF content:// → 应用私有目录）与邮件发送
+    Q_INVOKABLE QString attachPhoto(const QString &uri) const;
+    Q_INVOKABLE bool sendFeedback(const QString &body, const QStringList &photos,
+                                  bool includeLog);
+
     // 自绘标题栏：原生窗口拖动 / 缩放 / 最大化；Qt < 5.15 由 QML 回退手算。
     Q_INVOKABLE bool startSystemMove(QQuickWindow *window);
     Q_INVOKABLE bool startSystemResize(QQuickWindow *window, int edges);
@@ -39,4 +44,5 @@ class PlatformAdapter : public QObject {
 
 signals:
     void batteryChanged();
+    void feedbackResult(bool ok, const QString &message);
 };

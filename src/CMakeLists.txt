@@ -103,6 +103,7 @@ set(UI_FILES
     ui/qml/CachePage.qml
     ui/qml/ReadingStatsPage.qml
     ui/qml/SupportMePage.qml
+    ui/qml/FeedbackPage.qml
     supportme/supportme.qrc
 )
 

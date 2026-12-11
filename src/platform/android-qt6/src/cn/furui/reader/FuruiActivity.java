@@ -10,6 +10,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import java.util.ArrayList;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -228,6 +229,76 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
             return out.getAbsolutePath();
         } catch (Throwable t) {
             return "";
+        }
+    }
+
+    // 意见反馈：把 SAF content:// 照片复制到应用 files/feedback/，供 FileProvider 分享。
+    public static String copyUriToFeedback(String uriStr)
+    {
+        try {
+            if (sActivity == null || uriStr == null || uriStr.length() == 0)
+                return "";
+            InputStream in;
+            if (uriStr.startsWith("content://"))
+                in = sActivity.getContentResolver().openInputStream(Uri.parse(uriStr));
+            else
+                in = new FileInputStream(new File(uriStr));
+            if (in == null)
+                return "";
+            File dir = new File(sActivity.getFilesDir(), "feedback");
+            if (!dir.exists())
+                dir.mkdirs();
+            File out = new File(dir, "photo_" + System.currentTimeMillis() + ".jpg");
+            FileOutputStream fos = new FileOutputStream(out);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0)
+                fos.write(buf, 0, n);
+            fos.close();
+            in.close();
+            return out.getAbsolutePath();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    // 意见反馈：把正文与附件（日志/照片）交给系统邮件应用发送。
+    // joinedPaths 以 \n 分隔绝对路径，避免 JNI 侧构造 String[]。
+    public static boolean sendFeedback(String body, String joinedPaths)
+    {
+        final Activity activity = sActivity;
+        if (activity == null)
+            return false;
+        try {
+            ArrayList<Uri> uris = new ArrayList<Uri>();
+            if (joinedPaths != null && joinedPaths.length() > 0) {
+                String[] paths = joinedPaths.split("\n");
+                for (String p : paths) {
+                    if (p == null || p.length() == 0)
+                        continue;
+                    File f = new File(p);
+                    if (!f.exists())
+                        continue;
+                    uris.add(androidx.core.content.FileProvider.getUriForFile(
+                        activity, activity.getPackageName() + ".qtprovider", f));
+                }
+            }
+            Intent intent;
+            if (uris.isEmpty())
+                intent = new Intent(Intent.ACTION_SEND);
+            else {
+                intent = new Intent(Intent.ACTION_SEND_MULTIPLE);
+                intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+            }
+            intent.setType("message/rfc822");
+            intent.putExtra(Intent.EXTRA_EMAIL, new String[] { "justrock@outlook.com" });
+            intent.putExtra(Intent.EXTRA_SUBJECT, "福瑞阅读反馈");
+            intent.putExtra(Intent.EXTRA_TEXT, body == null ? "" : body);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            activity.startActivity(Intent.createChooser(intent, "选择邮件应用"));
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 

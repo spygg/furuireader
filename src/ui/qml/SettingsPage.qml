@@ -372,6 +372,36 @@ Page {
                     Rectangle {
                         width: 36; height: 36; radius: 18
                         color: uiPalette.primaryLight
+                        GlyphIcon { anchors.centerIn: parent; name: "edit"; size: 21; color: uiPalette.primary }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label { text: "意见反馈"; color: uiPalette.text; font.pixelSize: 14; font.bold: true }
+                        Label {
+                            text: "提交问题或建议，可附照片与运行日志"
+                            color: uiPalette.subText; font.pixelSize: 11
+                            elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                    }
+                    GlyphIcon { name: "chevron"; size: 17; color: uiPalette.borderStrong }
+                }
+                MouseArea { anchors.fill: parent; onClicked: nav.openFeedback() }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 62
+                radius: 8
+                color: uiPalette.surface
+                border.color: uiPalette.border
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 12
+                    Rectangle {
+                        width: 36; height: 36; radius: 18
+                        color: uiPalette.primaryLight
                         GlyphIcon { anchors.centerIn: parent; name: "coffee"; size: 21; color: uiPalette.primary }
                     }
                     ColumnLayout {
