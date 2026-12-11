@@ -541,8 +541,10 @@ Page {
                     }
                     Text {
                         anchors.left: parent.left
-                        anchors.right: parent.right
                         anchors.bottom: parent.bottom
+                        // 行宽由 Paginator 计算，这里多留 6px 容差：
+                        // 否则行末汉字的字形侧边距会被 Text 边界裁掉半边
+                        width: parent.width + 6
                         height: modelData.h
                         verticalAlignment: Text.AlignVCenter
                         text: modelData.t

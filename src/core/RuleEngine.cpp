@@ -978,6 +978,13 @@ QString mergeSoftLines(const QString &text)
     // 有的站点把一句话拆成一个 <p>（整章都是十几字的短段）。这种章节按段排版会
     // 变成「一句一段 + 每段缩进」，读起来全是多余的回车；此时把短段接成正文，
     // 只有明显较长的段落才另起一段。
+    // 另外 HTML 源码里的换行会被折成空格（英文需要），中文之间要把这些空格去掉，
+    // 否则正文里出现莫名其妙的空格，行宽也会被撑开导致行末字被挤出边界。
+    static const QRegularExpression cjkSpace(QStringLiteral(
+        "(?<=[\\x{2018}-\\x{201f}\\x{2026}\\x{3000}-\\x{303f}\\x{4e00}-\\x{9fff}\\x{ff00}-\\x{ffef}])"
+        " +(?=[\\x{2018}-\\x{201f}\\x{2026}\\x{3000}-\\x{303f}\\x{4e00}-\\x{9fff}\\x{ff00}-\\x{ffef}])"));
+    for (QString &p : paragraphs)
+        p.replace(cjkSpace, QString());
     int shortCount = 0;
     for (const QString &p : paragraphs) {
         if (p.size() <= 30)

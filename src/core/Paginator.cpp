@@ -4,6 +4,7 @@
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QTextLayout>
+#include <QDebug>
 #include <QTextOption>
 
 QFont Paginator::buildFont(const TypesetParams &p)
@@ -45,26 +46,44 @@ QVector<QPair<QString, double>> wrapParagraph(const QString &text, const QFont &
     QVector<QPair<QString, double>> lines;
     if (text.isEmpty())
         return lines;
-    QTextLayout layout(text, font);
-    QTextOption opt;
-    // 与 QML Text 默认换行策略保持一致：优先按词/标点边界折行，避免标点被单独挤到下一行
-    opt.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    layout.setTextOption(opt);
-    layout.beginLayout();
-    forever {
-        QTextLine line = layout.createLine();
-        if (!line.isValid())
-            break;
-        line.setLineWidth(textWidth);
-    }
-    layout.endLayout();
-    for (int i = 0; i < layout.lineCount(); ++i) {
-        const QTextLine line = layout.lineAt(i);
-        const int start = int(line.textStart());
-        const int len = int(line.textLength());
-        if (len <= 0)
-            continue;
-        lines.append(qMakePair(text.mid(start, len), lineHeight));
+
+    // 自己按字宽贪心折行，不用 QTextLayout：
+    // C++ 的字体回退会把弯引号 “”（以及部分标点）测成半角（约 7.9px），
+    // 而 QML Text 渲染时是整角（1em），用 QTextLayout 会在行末多塞一两个字，
+    // 结果最后一个字被挤出正文区、只显示半个。这里统一按「中文标点 = 1em」计算。
+    QFontMetricsF fm(font);
+    const double em = qMax(fm.horizontalAdvance(QChar(0x5BBE)), double(font.pixelSize()));
+    auto advanceOf = [&](QChar ch) {
+        const ushort u = ch.unicode();
+        double w = fm.horizontalAdvance(QString(ch));
+        if ((u >= 0x2018 && u <= 0x201F) || u == 0x2026
+            || (u >= 0x3000 && u <= 0x303F) || (u >= 0xFF00 && u <= 0xFFEF))
+            w = qMax(w, em);
+        return w;
+    };
+    // 避头点：这些标点不能出现在行首
+    static const QString noLineStart = QStringLiteral("，。、；：？！）】｝”’》」』…,.;:?!)]}%");
+    const int total = text.size();
+    int start = 0;
+    while (start < total) {
+        double used = 0;
+        int end = start;
+        while (end < total) {
+            const double cw = advanceOf(text.at(end));
+            if (used + cw > textWidth + 0.01)
+                break;
+            used += cw;
+            ++end;
+        }
+        if (end == start)          // 单个字就超宽：至少放一个，避免死循环
+            end = start + 1;
+        // 若断点落在「不能行首」的标点上，把前一个字一起挪到下一行
+        while (end < total && end > start && noLineStart.contains(text.at(end)))
+            --end;
+        if (end == start)
+            end = qMin(total, start + 1);
+        lines.append(qMakePair(text.mid(start, end - start), lineHeight));
+        start = end;
     }
     return lines;
 }
