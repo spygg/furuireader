@@ -2615,8 +2615,17 @@ void AppController::openBook(const QString &url, const QString &origin)
     const QString filled = RuleEngine::fillTemplate(raw, ctx);
     RequestSpec spec = HttpClient::parseSpec(filled, HttpClient::headersFromJson(source.header()));
     spec.body = RuleEngine::fillTemplate(QString::fromUtf8(spec.body), ctx).toUtf8();
-    setBusy(true);
-    setStatus(QStringLiteral("加载目录中…"));
+    // 目录优先用本地缓存秒开（legado 行为）：有缓存直接进正文，网络刷新在后台进行；
+    // 没有缓存才提示「加载目录中…」。
+    const QVector<Chapter> cachedToc = loadCachedToc(book);
+    if (!cachedToc.isEmpty()) {
+        m_chaptersList = cachedToc;
+        m_chapters.setChapters(cachedToc);
+        loadChapter(qBound(0, book.durChapterIndex, int(cachedToc.size()) - 1));
+    } else {
+        setBusy(true);
+        setStatus(QStringLiteral("加载目录中…"));
+    }
     QPointer<AppController> self(this);
     HttpClient::instance()->requestAsync(spec, [self, book](const QByteArray &data,
             const QString &error, int status) {
@@ -2624,6 +2633,9 @@ void AppController::openBook(const QString &url, const QString &origin)
             return;
         self->setBusy(false);
         if (!error.isEmpty() || status < 200 || status >= 300) {
+            // 已经用缓存目录进入正文时，后台刷新失败静默处理，不打扰阅读
+            if (!self->m_chaptersList.isEmpty())
+                return;
             const QVector<Chapter> cached = self->loadCachedToc(book);
             if (!cached.isEmpty()) {
                 self->m_chaptersList = cached;
@@ -2659,6 +2671,8 @@ void AppController::parseToc(const Book &book, const QByteArray &data)
         setStatus(QStringLiteral("目录规则没有解析出章节"));
         return;
     }
+    // 已有缓存目录时（后台静默刷新），不弹「目录共 N 章」打扰阅读
+    const bool hadChapters = (m_currentBook.url == book.url && !m_chaptersList.isEmpty());
     QVector<Chapter> chapters;
     for (int i = 0; i < items.size(); ++i) {
         Chapter c;
@@ -2685,8 +2699,14 @@ void AppController::parseToc(const Book &book, const QByteArray &data)
         JsonStore::instance()->saveBooks();
     }
     refreshShelf();
-    setStatus(QStringLiteral("目录共 %1 章").arg(chapters.size()));
-    loadChapter(book.durChapterIndex);
+    if (!hadChapters)
+        setStatus(QStringLiteral("目录共 %1 章").arg(chapters.size()));
+    // 后台刷新目录时保持当前阅读位置，避免把已经翻到别处的读者拽回旧章节
+    int keep = qBound(0, book.durChapterIndex, int(chapters.size()) - 1);
+    if (m_currentBook.url == book.url && m_currentChapterIndex >= 0
+        && m_currentChapterIndex < chapters.size())
+        keep = m_currentChapterIndex;
+    loadChapter(keep);
 }
 
 void AppController::loadChapter(int index)

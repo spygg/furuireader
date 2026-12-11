@@ -706,16 +706,13 @@ Page {
     }
     focus: true
 
-    // ---- 页脚（legado footer：书名 | 页进度 + 时间 + 电量） ----
+    // ---- 页脚（legado footer：章节名 | 页码/总页数 + 时间 + 电量） ----
     Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: Math.max(rc.paddingB, 16)
         visible: !page.menuVisible && page.menuSheet === 0
-        property string clock: Qt.formatDateTime(new Date(), "hh:mm")
-        Timer { interval: 15000; running: true; repeat: true
-                onTriggered: parent.clock = Qt.formatDateTime(new Date(), "hh:mm") }
         Rectangle {
             visible: rc.showFooterLine
             anchors.top: parent.top
@@ -726,22 +723,25 @@ Page {
         Label {
             visible: rc.showFooterChapterName
             anchors.left: parent.left; anchors.leftMargin: rc.paddingH
+            anchors.right: footerInfo.left
+            anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            text: app.currentBookName
+            text: app.currentChapterTitle
             color: rc.textColor; opacity: 0.55; font.pixelSize: 11
-            elide: Text.ElideRight; width: parent.width * 0.5
+            elide: Text.ElideRight
         }
         Label {
+            id: footerInfo
             anchors.right: parent.right; anchors.rightMargin: rc.paddingH
             anchors.verticalCenter: parent.verticalCenter
             text: {
                 let parts = []
-                if (rc.showFooterProgress)
-                    parts.push((app.currentChapterIndex + 1) + "/" + app.chapterCount
-                               + "  " + (page.pageCount > 0
-                                         ? Math.round(page.pageIndex * 100 / Math.max(1, page.pageCount - 1)) : 0) + "%")
-                if (rc.showFooterTime)
-                    parts.push(parent.clock)
+                if (rc.showFooterProgress) {
+                    parts.push((page.pageIndex + 1) + "/" + Math.max(1, page.pageCount))
+                    // 本章阅读百分比（顶部已有系统时间，页脚不再重复显示时间）
+                    parts.push((page.pageCount > 1
+                                ? Math.round(page.pageIndex * 100 / (page.pageCount - 1)) : 0) + "%")
+                }
                 if (rc.showFooterBattery)
                     parts.push(platform.batteryLevel >= 0 ? platform.batteryLevel + "%" : "")
                 return parts.filter(function(s){ return s !== "" }).join("  ")
@@ -1462,8 +1462,8 @@ Page {
                         Text { text: "页脚显示"; color: page.menuFg; font.pixelSize: 12 }
                         Repeater {
                             model: [
-                                { label: "书名", k: "chapter" }, { label: "进度", k: "progress" },
-                                { label: "时间", k: "time" }, { label: "电量", k: "battery" }
+                                { label: "章节名", k: "chapter" }, { label: "页码/进度", k: "progress" },
+                                { label: "电量", k: "battery" }
                             ]
                             Rectangle {
                                 width: 50; height: 26; radius: 4
@@ -1471,7 +1471,6 @@ Page {
                                     switch (modelData.k) {
                                     case "chapter": return rc.showFooterChapterName
                                     case "progress": return rc.showFooterProgress
-                                    case "time": return rc.showFooterTime
                                     case "battery": return rc.showFooterBattery
                                     }
                                     return false
@@ -1485,7 +1484,6 @@ Page {
                                         switch (modelData.k) {
                                         case "chapter": rc.showFooterChapterName = !rc.showFooterChapterName; break
                                         case "progress": rc.showFooterProgress = !rc.showFooterProgress; break
-                                        case "time": rc.showFooterTime = !rc.showFooterTime; break
                                         case "battery": rc.showFooterBattery = !rc.showFooterBattery; break
                                         }
                                     }
