@@ -122,8 +122,13 @@ Page {
         if (pageArea.width <= 0 || pageArea.height <= 0)
             return
         pages = app.paginate(pageArea.width, pageArea.height)
-        if (pageIndex >= pages.length)
+        if (jumpLastPage && pages.length > 0) {
+            // 上一章翻页：新章节加载完成后停到最后一页（legado 的 PageView 行为）
+            pageIndex = pages.length - 1
+            jumpLastPage = false
+        } else if (pageIndex >= pages.length) {
             pageIndex = Math.max(0, pages.length - 1)
+        }
         updateProgress()
     }
 
@@ -365,37 +370,48 @@ Page {
             z: 5
 
             readonly property bool simulate: rc.pageAnim === "simulate"
-            // 卷起点 x（页宽 * (1-progress)）
-            readonly property real curlX: page.width * (1 - page.flipProgress)
+            // 卷起点 x（向后翻页时从右往左卷，起点从 0 移到页宽）
+            readonly property real curlX: page.flipForward
+                                           ? page.width * (1 - page.flipProgress)
+                                           : page.width * page.flipProgress
+            // to 页的滑入位置：向前翻从右侧进入，向后翻从左侧进入
+            readonly property real toX: page.flipForward
+                                        ? page.width * (1 - page.flipProgress)
+                                        : -page.width * (1 - page.flipProgress)
 
-            // from 页：simulate 只显示未卷起的左半 [0, curlX]；cover/slide 平移
+            // from 页：simulate 只显示未卷起的部分；cover/slide 平移
             Item {
                 id: fromClip
-                x: 0
-                width: flipLayer.simulate ? flipLayer.curlX : page.width
+                x: flipLayer.simulate ? (page.flipForward ? 0 : flipLayer.curlX) : 0
+                width: flipLayer.simulate
+                       ? (page.flipForward ? flipLayer.curlX : page.width - flipLayer.curlX)
+                       : page.width
                 height: page.height
                 clip: true
                 PageItem {
                     id: fromPage
                     lines: page.pages[page.flipFrom >= 0 ? page.flipFrom : page.pageIndex] || []
-                    // cover/simulate: from 页静止（被裁剪或被覆盖）；仅 slide 左移滑出
-                    x: rc.pageAnim === "slide" ? -page.width * page.flipProgress : 0
+                    // slide: from 页整页滑出；simulate 向后翻时显示右半部分
+                    x: rc.pageAnim === "slide"
+                       ? (page.flipForward ? -page.width * page.flipProgress
+                                           : page.width * page.flipProgress)
+                       : (flipLayer.simulate && !page.flipForward ? -flipLayer.curlX : 0)
                     y: 0
                 }
             }
 
-            // to 页露出区（simulate）：x 从卷起点到页宽
+            // to 页露出区（simulate）
             Item {
                 id: curlReveal
                 visible: flipLayer.simulate
-                x: flipLayer.curlX
-                width: page.width - flipLayer.curlX
+                x: page.flipForward ? flipLayer.curlX : 0
+                width: page.flipForward ? page.width - flipLayer.curlX : flipLayer.curlX
                 height: page.height
                 clip: true
                 PageItem {
                     id: toPageCurl
                     lines: page.pages[page.flipTo >= 0 ? page.flipTo : page.pageIndex] || []
-                    x: -flipLayer.curlX
+                    x: page.flipForward ? -flipLayer.curlX : 0
                 }
             }
 
@@ -404,17 +420,20 @@ Page {
                 id: toPage
                 visible: !flipLayer.simulate
                 lines: page.pages[page.flipTo >= 0 ? page.flipTo : page.pageIndex] || []
-                x: rc.pageAnim === "cover"
-                   ? page.width * (1 - page.flipProgress)
-                   : page.width * (1 - page.flipProgress)
+                x: flipLayer.toX
                 y: 0
             }
 
-            // 卷页弧线（仅 simulate）
+            // 卷页弧线（仅 simulate）；向后翻时水平镜像，卷边从左侧起
             Canvas {
                 id: curlCanvas
                 anchors.fill: parent
                 visible: flipLayer.simulate
+                transform: Scale {
+                    origin.x: curlCanvas.width / 2
+                    origin.y: curlCanvas.height / 2
+                    xScale: page.flipForward ? 1 : -1
+                }
                 onPaint: {
                     const ctx = getContext("2d")
                     ctx.clearRect(0, 0, width, height)
