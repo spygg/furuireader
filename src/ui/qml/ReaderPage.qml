@@ -550,7 +550,7 @@ Page {
                         font.pixelSize: modelData.sz
                         font.bold: modelData.title || rc.textBold === 1
                         font.family: rc.fontName !== "" ? rc.fontName : ""
-                        font.letterSpacing: rc.letterSpacing + (modelData.sp || 0)
+                        font.letterSpacing: rc.letterSpacing
                     }
                 }
             }

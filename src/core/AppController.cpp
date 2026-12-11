@@ -3099,7 +3099,6 @@ QJsonArray AppController::paginate(double width, double height) const
             lineObj.insert(QStringLiteral("sz"), line.pixelSize);
             lineObj.insert(QStringLiteral("h"), line.height);
             lineObj.insert(QStringLiteral("sb"), line.spaceBefore);
-            lineObj.insert(QStringLiteral("sp"), line.spacing);
             lineObj.insert(QStringLiteral("title"), line.title);
             lineObj.insert(QStringLiteral("first"), line.firstOfParagraph);
             pageLines.append(lineObj);
