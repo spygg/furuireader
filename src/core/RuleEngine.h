@@ -41,6 +41,8 @@ QString evalFirst(const QString &rule, const Context &ctx);
 QString evalOn(const QString &rule, const QVariant &item, const Context &ctx);
 
 QString htmlToText(const QString &html);
+// 合并软换行：单个换行（HTML 里的 <br>）属于同一段，只有空行才分段
+QString mergeSoftLines(const QString &text);
 QString fillTemplate(const QString &tpl, const Context &ctx);
 QString absoluteUrl(const QString &base, const QString &relative);
 QString runJs(const QString &code, const Context &ctx, const QString &result);

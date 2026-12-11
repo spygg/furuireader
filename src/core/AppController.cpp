@@ -2874,7 +2874,8 @@ QString AppController::extractContent(const BookSource &source, const Book &book
     QString body = raw.isEmpty() ? ctx.content : RuleEngine::evalFirst(raw, ctx);
     if (body.isEmpty())
         body = ctx.content;
-    return RuleEngine::htmlToText(body);
+    // HTML 里单个 <br> 是段内换行，只有块级标签/空行才算新段落
+    return RuleEngine::mergeSoftLines(RuleEngine::htmlToText(body));
 }
 
 void AppController::downloadAllChapters()
@@ -3062,8 +3063,9 @@ void AppController::saveCachedToc(const Book &book, const QVector<Chapter> &chap
 
 QString AppController::loadCachedContent(const Chapter &chapter) const
 {
+    // v2：正文改为「单换行合并成段」，旧缓存（每句一段）作废，重新下载
     const QString path = Settings::cacheDir(cacheKey(chapter.bookUrl))
-                         + QStringLiteral("/%1.txt").arg(chapter.index);
+                         + QStringLiteral("/%1.v2.txt").arg(chapter.index);
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         return QString();
@@ -3073,7 +3075,7 @@ QString AppController::loadCachedContent(const Chapter &chapter) const
 void AppController::saveCachedContent(const Chapter &chapter, const QString &text) const
 {
     QFile f(Settings::cacheDir(cacheKey(chapter.bookUrl))
-            + QStringLiteral("/%1.txt").arg(chapter.index));
+            + QStringLiteral("/%1.v2.txt").arg(chapter.index));
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
         f.write(text.toUtf8());
 }
@@ -3129,7 +3131,7 @@ QVariantList AppController::searchInBook(const QString &keyword)
     // 遍历当前书已缓存章节正文做全文搜索
     const QString dir = Settings::cacheDir(cacheKey(m_currentBook.url));
     for (const Chapter &c : m_chaptersList) {
-        QFile f(dir + QStringLiteral("/%1.txt").arg(c.index));
+        QFile f(dir + QStringLiteral("/%1.v2.txt").arg(c.index));
         if (!f.open(QIODevice::ReadOnly))
             continue;
         const QString text = applyContentRules(QString::fromUtf8(f.readAll()),

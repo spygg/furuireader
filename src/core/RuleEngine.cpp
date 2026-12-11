@@ -922,11 +922,16 @@ QString htmlToText(const QString &html)
         QStringLiteral("<(script|style)\\b[^>]*>.*?</\\1>"),
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
     s.remove(scriptRe);
+    // HTML 源码里的换行/缩进不是正文：先折叠成空格，否则 <br> 后面紧跟的源码换行
+    // 会再生成一个空行，把同一段落拆成好几段（正文出现大量多余回车）。
+    s.replace(QRegularExpression(QStringLiteral("[ \\t]*\\r?\\n[ \\t]*")),
+              QStringLiteral(" "));
     s.replace(QRegularExpression(QStringLiteral("<br\\s*/?>"), QRegularExpression::CaseInsensitiveOption),
               QStringLiteral("\n"));
+    // 块级结束标签 = 真正的段落分隔（空行）；<br> 只是段内软换行
     s.replace(QRegularExpression(QStringLiteral("</(p|div|h[1-6]|li|tr)>"),
                                  QRegularExpression::CaseInsensitiveOption),
-              QStringLiteral("\n"));
+              QStringLiteral("\n\n"));
     s.replace(QRegularExpression(QStringLiteral("<[^>]+>")), QString());
     s.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "));
     s.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
@@ -949,6 +954,52 @@ QString htmlToText(const QString &html)
     s = decoded.trimmed();
     s.replace(QRegularExpression(QStringLiteral("\\n{3,}")), QStringLiteral("\n\n"));
     return s;
+}
+
+QString mergeSoftLines(const QString &text)
+{
+    QStringList paragraphs;
+    QString block;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString &raw : lines) {
+        const QString t = raw.trimmed();
+        if (t.isEmpty()) {
+            if (!block.isEmpty()) {
+                paragraphs << block;
+                block.clear();
+            }
+            continue;
+        }
+        block += t;
+    }
+    if (!block.isEmpty())
+        paragraphs << block;
+
+    // 有的站点把一句话拆成一个 <p>（整章都是十几字的短段）。这种章节按段排版会
+    // 变成「一句一段 + 每段缩进」，读起来全是多余的回车；此时把短段接成正文，
+    // 只有明显较长的段落才另起一段。
+    int shortCount = 0;
+    for (const QString &p : paragraphs) {
+        if (p.size() <= 30)
+            ++shortCount;
+    }
+    const bool sentencePerParagraph = paragraphs.size() >= 5
+        && shortCount * 100 >= paragraphs.size() * 70;
+    if (!sentencePerParagraph)
+        return paragraphs.join(QLatin1Char('\n'));
+
+    QStringList merged;
+    QString current;
+    for (const QString &p : paragraphs) {
+        if (!current.isEmpty() && p.size() > 30) {
+            merged << current;
+            current.clear();
+        }
+        current += p;
+    }
+    if (!current.isEmpty())
+        merged << current;
+    return merged.join(QLatin1Char('\n'));
 }
 
 QString absoluteUrl(const QString &base, const QString &relative)
