@@ -34,6 +34,7 @@ struct LaidLine {
     int paragraph = -1;
     int pixelSize = 0;
     double height = 0;
+    double spacing = 0;
     bool title = false;
     bool firstOfParagraph = false;
 };
@@ -152,13 +153,34 @@ QVector<ReaderPageData> Paginator::paginate(const QString &title, const QString 
             }
         } else {
             const QString text = indent + para.textLines.first();
-            const auto lines = wrapParagraph(text, bodyFont, bodyLineHeight, textWidth);
+            auto lines = wrapParagraph(text, bodyFont, bodyLineHeight, textWidth);
+            // 孤字回缩：段落末行只剩 1~2 个字时，轻微压缩本段字距把它并回上一行，
+            // 避免「品。」这类占一行的孤字（压缩量有上限，压不下就保持原样）。
+            double spacingAdjust = 0.0;
+            if (lines.size() >= 2) {
+                const int tailChars = lines.last().first.trimmed().size();
+                if (tailChars > 0 && tailChars <= 2) {
+                    // 压缩上限约 16% 字宽；压不下（末行 3 字以上）就保持原样
+                    const double maxShrink = qMin(3.5, p.textSize * 0.16);
+                    for (double d = 0.6; d <= maxShrink + 0.001; d += 0.4) {
+                        QFont tight = bodyFont;
+                        tight.setLetterSpacing(QFont::AbsoluteSpacing, p.letterSpacing - d);
+                        const auto tried = wrapParagraph(text, tight, bodyLineHeight, textWidth);
+                        if (tried.size() == lines.size() - 1) {
+                            lines = tried;
+                            spacingAdjust = -d;
+                            break;
+                        }
+                    }
+                }
+            }
             for (int li = 0; li < lines.size(); ++li) {
                 LaidLine l;
                 l.text = lines.at(li).first;
                 l.paragraph = pi;
                 l.pixelSize = p.textSize;
                 l.height = lines.at(li).second;
+                l.spacing = spacingAdjust;
                 l.firstOfParagraph = (li == 0);
                 laid.append(l);
             }
@@ -200,6 +222,7 @@ QVector<ReaderPageData> Paginator::paginate(const QString &title, const QString 
             }
         }
         l.spaceBefore = gap;
+        l.spacing = src.spacing;
         cur.lines.append(l);
         y += slot;
         lastParagraph = l.paragraph;

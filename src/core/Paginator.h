@@ -15,6 +15,7 @@ struct PageLine {
     int pixelSize = 0;
     double height = 0;    // 行盒高度（含行间距）
     double spaceBefore = 0; // 本行上方的段间距（页首为 0），渲染时必须一并计入
+    double spacing = 0;     // 行内字距微调（孤字回缩时为负），渲染端需叠加到字间距上
     bool title = false;
     bool firstOfParagraph = false;
 };
