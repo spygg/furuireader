@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QTimer>
 #include <QUrl>
 
 #ifdef Q_OS_ANDROID
@@ -158,6 +159,9 @@ void PlatformAdapter::setImmersive(bool on)
             jboolean(on));
     });
 #endif
+    // 系统栏显隐是异步的，稍后重算一次底部 inset，否则退出阅读后底部留白不恢复。
+    if (m_insetWindow)
+        QTimer::singleShot(320, this, [this] { refreshInsets(m_insetWindow.data()); });
 #else
     Q_UNUSED(on)   // 桌面全面屏由 QML 的 Window.FullScreen 控制
 #endif
@@ -192,10 +196,39 @@ void PlatformAdapter::refreshInsets(QQuickWindow *window)
 {
     if (!window)
         return;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
-    // ApplicationWindow 会把窗口 safeAreaMargins 折进 contentItem 的 padding：
-    // 内容区从状态栏下方开始，而窗口本身仍铺满整屏。窗口级背景要盖住状态栏
-    // 与挖孔条，必须知道 Qt 让出了多少（取负 margin 反向延伸）。
+#if defined(Q_OS_ANDROID)
+    // 顶部安全区（状态栏/挖孔条）取系统资源 status_bar_height 换算成 dp。
+    // 不能直接用 Qt 的 safeAreaMargins()：部分 ROM（本机 Android 14 GSI）冷启动
+    // 首次上报 160px（真实 48px），会把整个界面往下顶 56dp，直到旋转屏幕才恢复。
+    jint px = 0;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    px = QJniObject::callStaticMethod<jint>("cn/furui/reader/FuruiActivity",
+                                           "statusBarHeightPx", "()I");
+#endif
+    jint navPx = 0;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    navPx = QJniObject::callStaticMethod<jint>("cn/furui/reader/FuruiActivity",
+                                              "navigationBarHeightPx", "()I");
+#endif
+    const qreal dpr = window->devicePixelRatio() > 0.0 ? window->devicePixelRatio() : 1.0;
+    const qreal top = px > 0 ? px / dpr : 24.0;
+    const qreal bottom = navPx > 0 ? navPx / dpr : 0.0;
+    if (!qFuzzyCompare(top + 1.0, m_osSafeTop + 1.0)
+        || !qFuzzyCompare(bottom + 1.0, m_osSafeBottom + 1.0)) {
+        m_osSafeTop = top;
+        m_osSafeBottom = bottom;
+        emit insetsChanged();
+    }
+    // 旋转/分屏/系统栏显隐都会触发安全区变化，每个窗口只接一次。
+    if (window != m_insetWindow) {
+        m_insetWindow = window;
+        QPointer<QQuickWindow> guard(window);
+        QObject::connect(window, &QWindow::safeAreaMarginsChanged, this, [this, guard] {
+            if (guard)
+                refreshInsets(guard);
+        });
+    }
+#elif QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
     const qreal top = window->safeAreaMargins().top();
     if (!qFuzzyCompare(top + 1.0, m_osSafeTop + 1.0)) {
         m_osSafeTop = top;
@@ -227,6 +260,30 @@ int PlatformAdapter::batteryLevel() const
     return -1;
 #else
     return -1;
+#endif
+}
+
+QString PlatformAdapter::importBookUri(const QString &uri) const
+{
+    if (uri.isEmpty())
+        return QString();
+#ifdef Q_OS_ANDROID
+    // Android 文件选择器返回 content://，Qt 的 QFile 读不了；交给 Activity 复制到
+    // files/imports/ 后返回真实路径，书源解析 / 章节读取都沿用原有本地流程。
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QJniObject out = QJniObject::callStaticObjectMethod(
+        "cn/furui/reader/FuruiActivity", "copyUriToBook",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        QJniObject::fromString(uri).object<jstring>());
+#else
+    QAndroidJniObject out = QAndroidJniObject::callStaticObjectMethod(
+        "cn/furui/reader/FuruiActivity", "copyUriToBook",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        QAndroidJniObject::fromString(uri).object<jstring>());
+#endif
+    return out.toString();
+#else
+    return localPath(uri);
 #endif
 }
 

@@ -115,8 +115,8 @@ if not exist "%ROOT%\bin_android_qt6" mkdir "%ROOT%\bin_android_qt6"
 set "ALIGNED=%ROOT%\build\android_qt6\FuruiReader-aligned.apk"
 set "OUT=%ROOT%\bin_android_qt6\FuruiReader-android-arm64-v8a.apk"
 "%BT%\zipalign.exe" -f -p 4 "%UNSIGNED%" "%ALIGNED%" || goto :fail
-call "%BT%\apksigner.bat" sign --ks "%KS%" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --out "%OUT%" "%ALIGNED%" || goto :fail
-call "%BT%\apksigner.bat" verify "%OUT%" || goto :fail
+call "%BT%\apksigner.bat" sign --ks "%KS%" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "%OUT%" "%ALIGNED%" || goto :fail
+call "%BT%\apksigner.bat" verify --verbose "%OUT%" || goto :fail
 
 echo.
 echo APK ^(signed / installable^): %OUT%

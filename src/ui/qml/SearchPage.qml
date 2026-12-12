@@ -7,6 +7,7 @@ Page {
     property var nav: null
     readonly property string pageName: "search"
     property string searchForKeyword: ""
+    property bool searched: false
     title: "搜索"
     background: Rectangle { color: uiPalette.bg }
     onSearchForKeywordChanged: {
@@ -17,8 +18,10 @@ Page {
     }
 
     function doSearch() {
-        if (keyField.text.trim().length > 0)
+        if (keyField.text.trim().length > 0) {
+            searched = true
             app.search(keyField.text.trim())
+        }
     }
 
     Rectangle {
@@ -37,6 +40,18 @@ Page {
             anchors.fill: parent
             anchors.margins: 7
             spacing: 8
+
+            // 搜索页是二级页面（底部 Tab 已隐藏），左上角保留明确的返回入口。
+            Item {
+                Layout.preferredWidth: 30
+                Layout.fillHeight: true
+                GlyphIcon {
+                    anchors.centerIn: parent
+                    name: "back"; size: 20
+                    color: platform.isMobile ? "#FFFFFF" : uiPalette.text
+                }
+                MouseArea { anchors.fill: parent; onClicked: nav.back() }
+            }
 
             Rectangle {
                 Layout.fillWidth: true
@@ -219,7 +234,7 @@ Page {
         Text {
             anchors.top: parent.top; anchors.topMargin: 66
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "输入书名开始搜索"
+            text: page.searched ? "没有找到相关书籍" : "输入书名开始搜索"
             color: uiPalette.text
             font.pixelSize: 16
             font.bold: true
@@ -227,7 +242,8 @@ Page {
         Text {
             anchors.top: parent.top; anchors.topMargin: 96
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "需要先在「书源」中导入或新增文本书源"
+            text: page.searched ? "换个关键词，或检查书源是否可用"
+                                : "需要先在「书源」中导入或新增文本书源"
             color: uiPalette.subText
             font.pixelSize: 12
         }

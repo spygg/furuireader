@@ -11,6 +11,38 @@ Page {
     title: "意见反馈"
     background: Rectangle { color: uiPalette.bg }
 
+    readonly property color barText: platform.isMobile ? "#FFFFFF" : uiPalette.text
+    readonly property color barBg: platform.isMobile ? uiPalette.primary : uiPalette.surface
+
+    // 顶栏（返回 + 标题）
+    Rectangle {
+        id: bar
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 52
+        color: barBg
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 4
+            anchors.rightMargin: 12
+            spacing: 4
+            Item {
+                Layout.preferredWidth: 40
+                Layout.fillHeight: true
+                GlyphIcon { anchors.centerIn: parent; name: "back"; size: 20; color: page.barText }
+                MouseArea { anchors.fill: parent; onClicked: nav.back() }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: "意见反馈"
+                color: page.barText
+                font.pixelSize: 16
+                font.bold: true
+            }
+        }
+    }
+
     property var photos: []
     property string statusText: ""
 
@@ -38,7 +70,10 @@ Page {
     }
 
     Flickable {
-        anchors.fill: parent
+        anchors.top: bar.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         anchors.margins: 14
         contentHeight: contentCol.implicitHeight + 28
         clip: true

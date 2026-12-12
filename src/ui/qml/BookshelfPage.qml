@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import QtQuick.Dialogs
 
 // 书架（对应 legado BookshelfFragment）：网格 / 列表两种布局，支持排序、置顶、更新与长按菜单。
 Page {
@@ -46,6 +47,16 @@ Page {
         menuName = bookName
         menuIndex = row
         bookMenu.popup()
+    }
+
+    // 本地 TXT 导入：手动输入路径与原生文件选择共用同一条导入路径。
+    function importLocalPath(path) {
+        var p = String(path || "").trim()
+        if (p.length === 0)
+            return
+        app.importLocalBook(p)
+        pathField.text = ""
+        importPanel.visible = false
     }
 
     Rectangle {
@@ -361,6 +372,25 @@ Page {
         onAccepted: { if (bookUrl.length > 0) app.removeBook(bookUrl) }
     }
 
+    // 原生文件选择：桌面直接拿 file://；Android 由 Activity 把 content:// 复制到可读取路径。
+    FileDialog {
+        id: bookFileDialog
+        title: "选择 TXT 书籍"
+        nameFilters: ["TXT 书籍 (*.txt *.TXT)", "所有文件 (*)"]
+        onAccepted: {
+            var u = ""
+            if (selectedFiles && selectedFiles.length > 0)
+                u = selectedFiles[0].toString()
+            else if (fileUrls && fileUrls.length > 0)
+                u = fileUrls[0].toString()
+            else if (fileUrl)
+                u = fileUrl.toString()
+            var p = platform.importBookUri(u)
+            if (p.length > 0)
+                page.importLocalPath(p)
+        }
+    }
+
     Rectangle {
         id: importPanel
         anchors.top: bar.bottom
@@ -382,21 +412,19 @@ Page {
                 TextField {
                     id: pathField
                     Layout.fillWidth: true
-                    placeholderText: "粘贴 TXT 完整路径，例如 G:/books/小说.txt"
+                    placeholderText: "选择文件，或粘贴 TXT 完整路径，例如 G:/books/小说.txt"
                     color: uiPalette.text
                     selectByMouse: true
                     background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
                 }
                 Button {
+                    text: "选择文件"
+                    onClicked: bookFileDialog.open()
+                }
+                Button {
                     text: "导入"
                     highlighted: true
-                    onClicked: {
-                        if (pathField.text.length > 0) {
-                            app.importLocalBook(pathField.text)
-                            pathField.clear()
-                            importPanel.visible = false
-                        }
-                    }
+                    onClicked: page.importLocalPath(pathField.text)
                 }
             }
             RowLayout {
@@ -540,6 +568,7 @@ Page {
                     GradientStop { position: 1.0; color: uiPalette.heroEnd }
                 }
                 Image {
+                    id: coverImage
                     anchors.fill: parent
                     visible: model.cover !== "" && model.cover !== undefined
                     source: model.cover || ""
@@ -548,18 +577,22 @@ Page {
                     cache: true
                     sourceSize.width: 168
                     sourceSize.height: 224
+                    // 网络封面加载失败 / 加载中时保持透明，露出下面的渐变+首字，
+                    // 不能再像以前那样盖住 fallback（空白封面）。
+                    opacity: status === Image.Ready ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 120 } }
                 }
                 Rectangle {
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
                     width: 4
-                    visible: model.cover === "" || model.cover === undefined
+                    visible: coverImage.status !== Image.Ready
                     color: Qt.rgba(0, 0, 0, 0.18)
                 }
                 Text {
                     anchors.centerIn: parent
-                    visible: model.cover === "" || model.cover === undefined
+                    visible: coverImage.status !== Image.Ready
                     text: model.name ? model.name.charAt(0) : "书"
                     color: "#FFFFFF"
                     font.pixelSize: Math.max(22, cover.width * 0.42)
@@ -679,6 +712,7 @@ Page {
                         GradientStop { position: 1.0; color: uiPalette.heroEnd }
                     }
                     Image {
+                        id: listCoverImage
                         anchors.fill: parent
                         visible: model.cover !== "" && model.cover !== undefined
                         source: model.cover || ""
@@ -687,10 +721,12 @@ Page {
                         cache: true
                         sourceSize.width: 84
                         sourceSize.height: 112
+                        opacity: status === Image.Ready ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: 120 } }
                     }
                     Text {
                         anchors.centerIn: parent
-                        visible: model.cover === "" || model.cover === undefined
+                        visible: listCoverImage.status !== Image.Ready
                         text: model.name ? model.name.charAt(0) : "书"
                         color: "#FFFFFF"
                         font.pixelSize: 20

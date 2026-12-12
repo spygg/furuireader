@@ -631,6 +631,138 @@ static QStringList splitAlternatives(const QString &rule)
     return parts;
 }
 
+// legado 的 `&&` 连接符：多个取值规则的结果依次拼接。JS 规则里的 `&&`
+// 属于脚本语法，不参与拆分。
+static QStringList splitAnd(const QString &rule)
+{
+    if (rule.contains(QStringLiteral("@js:"))
+        || rule.contains(QStringLiteral("<js>"), Qt::CaseInsensitive))
+        return QStringList() << rule;
+    QStringList parts;
+    QString buf;
+    int brace = 0;
+    for (int i = 0; i < rule.size(); ++i) {
+        const QChar c = rule.at(i);
+        if (c == QLatin1Char('{') && i + 1 < rule.size() && rule.at(i + 1) == QLatin1Char('{'))
+            ++brace;
+        if (c == QLatin1Char('}') && i > 0 && rule.at(i - 1) == QLatin1Char('}'))
+            --brace;
+        if (brace == 0 && c == QLatin1Char('&') && i + 1 < rule.size()
+            && rule.at(i + 1) == QLatin1Char('&')) {
+            parts << buf.trimmed();
+            buf.clear();
+            ++i;
+        } else {
+            buf += c;
+        }
+    }
+    parts << buf.trimmed();
+    return parts;
+}
+
+// legado 的 XPath 子集：`//div[@class='x']/a/@href` → CSS 选择器 + 属性修饰符。
+// 只覆盖社区书源常用的路径、属性相等、text()，不引入完整 XPath 解析器。
+static QVariantList evalXPathRule(const QString &rawRule, const Context &ctx, bool asElements)
+{
+    QString rule = rawRule.trimmed();
+    if (rule.isEmpty() || !ctx.content.contains(QLatin1Char('<')))
+        return QVariantList();
+    QString mod;
+    static const QRegularExpression attrTail(
+        QStringLiteral("(?:/|@)([A-Za-z_][A-Za-z0-9_:.-]*)$"));
+    const QRegularExpressionMatch tail = attrTail.match(rule);
+    if (tail.hasMatch() && !tail.captured(1).contains(QLatin1Char('('))) {
+        mod = tail.captured(1);
+        rule.truncate(tail.capturedStart());
+    }
+    rule.replace(QStringLiteral("/text()"), QString());
+    // 路径分隔符统一成 CSS 后代选择器；parseSelector 会再归一化 [@attr=...] / id. 等写法。
+    rule.replace(QLatin1Char('/'), QLatin1Char(' '));
+    rule = rule.trimmed();
+    if (rule.isEmpty())
+        return QVariantList();
+    const QVector<HtmlNode> nodes = parseHtml(ctx.content);
+    QVariantList values;
+    for (int idx : selectNodes(nodes, rule)) {
+        values << extractNode(nodes, idx, ctx.content,
+                              asElements && mod.isEmpty() ? QStringLiteral("outerHtml") : mod);
+    }
+    return values;
+}
+
+// 展开模板片段：{{$.path}} / {$.path} / {{JS表达式}} / {{@get:变量}}，
+// 支持 `##正则##替换`。与 legado 一致：没有 `$` 标志的表达式按 JS 执行。
+static QString expandTemplate(const QString &rule, const QString &content,
+                              const Context &ctx, bool *replaced)
+{
+    QString out;
+    int i = 0;
+    while (i < rule.size()) {
+        if (rule.at(i) != QLatin1Char('{')) {
+            out += rule.at(i);
+            ++i;
+            continue;
+        }
+        int exprStart = i + 1;
+        const bool doubled = exprStart < rule.size() && rule.at(exprStart) == QLatin1Char('{');
+        if (doubled)
+            ++exprStart;
+        int close = -1;
+        int endLen = 1;
+        if (doubled) {
+            close = rule.indexOf(QStringLiteral("}}"), exprStart);
+            endLen = 2;
+        } else {
+            close = rule.indexOf(QLatin1Char('}'), exprStart);
+        }
+        if (close < 0) {
+            out += rule.mid(i);
+            break;
+        }
+        const int tokenEnd = close + endLen;
+        const QString expr = rule.mid(exprStart, close - exprStart).trimmed();
+        if (!expr.startsWith(QLatin1Char('$'))) {
+            // legado：`{{...}}` 内没有规则标志时按 JS 执行；`@get:x` 读取 java.put 变量。
+            QString value;
+            if (expr.startsWith(QStringLiteral("@get:"), Qt::CaseInsensitive))
+                value = ctx.vars.value(expr.mid(5).trimmed()).toString();
+            else
+                value = runJs(expr, ctx, content);
+            out += value;
+            *replaced = true;
+            i = tokenEnd;
+            continue;
+        }
+        const QStringList segs = expr.split(QStringLiteral("##"));
+        const QVariantList found = evalJsonPath(segs.first().trimmed(), content);
+        if (found.isEmpty()) {
+            out += rule.mid(i, tokenEnd - i);
+        } else {
+            QString val = found.first().toString();
+            for (int s = 1; s < segs.size(); ++s) {
+                const QString pattern = segs.at(s);
+                QString replacement;
+                if (s + 1 < segs.size() && !segs.at(s + 1).isEmpty()) {
+                    replacement = segs.at(++s);
+                }
+                if (replacement == QStringLiteral("#"))
+                    replacement.clear();
+                QRegularExpression re(pattern);
+                if (!pattern.isEmpty()) {
+                    if (re.isValid())
+                        val.replace(re, replacement);
+                    else
+                        val.replace(pattern, replacement);
+                }
+            }
+            out += val;
+            *replaced = true;
+        }
+        i = tokenEnd;
+    }
+    return out;
+}
+
 static QVariantList applyReplace(QVariantList values, const QString &rule)
 {
     const int first = rule.indexOf(QStringLiteral("##"));
@@ -657,6 +789,26 @@ static QVariantList evalOne(const QString &rawRule, const Context &ctx, bool asE
     if (rule.isEmpty())
         return QVariantList();
 
+    // legado 规则标志：@@ 默认规则、@CSS: 选择器、@Json: JSONPath、@XPath: XPath。
+    // `/...` 在 legado 里也是 XPath 特征（`/regex/` 仍是本引擎的正则写法）。
+    bool jsonRule = false;
+    bool xpathRule = false;
+    if (rule.startsWith(QStringLiteral("@@"))) {
+        rule = rule.mid(2).trimmed();
+    } else if (rule.startsWith(QStringLiteral("@CSS:"), Qt::CaseInsensitive)) {
+        rule = rule.mid(5).trimmed();
+    } else if (rule.startsWith(QStringLiteral("@Json:"), Qt::CaseInsensitive)) {
+        jsonRule = true;
+        rule = rule.mid(6).trimmed();
+    } else if (rule.startsWith(QStringLiteral("@XPath:"), Qt::CaseInsensitive)) {
+        xpathRule = true;
+        rule = rule.mid(7).trimmed();
+    } else if (rule.startsWith(QLatin1Char('/')) && !rule.endsWith(QLatin1Char('/'))) {
+        xpathRule = true;
+    }
+    if (jsonRule && !rule.startsWith(QLatin1Char('$')))
+        rule = QStringLiteral("$.") + rule;
+
     // `<js>...</js>` 前缀：以当前内容为 result 执行脚本，脚本输出作为新的解析对象。
     // 典型：内容规则 `<js>java.ajax(...)</js>$..content||$.message`
     QString content = ctx.content;
@@ -682,7 +834,9 @@ static QVariantList evalOne(const QString &rawRule, const Context &ctx, bool asE
     }
 
     QVariantList values;
-    if (rule.startsWith(QLatin1Char('$'))) {
+    if (xpathRule) {
+        values = evalXPathRule(rule, ctx, asElements);
+    } else if (rule.startsWith(QLatin1Char('$'))) {
         values = evalJsonPath(rule, content);
     } else if (content.contains(QLatin1Char('<'))) {
         const QVector<HtmlNode> nodes = parseHtml(content);
@@ -820,7 +974,8 @@ static QVariantList evalOne(const QString &rawRule, const Context &ctx, bool asE
         const QVariantList alt = evalJsonPath(QStringLiteral("$.") + rule, content);
         if (!alt.isEmpty())
             values = alt;
-        else if (!rule.contains(QLatin1Char('@')) && !rule.contains(QLatin1Char('.'))
+        else if (!rule.contains(QLatin1Char('{')) && !rule.contains(QLatin1Char('}'))
+                 && !rule.contains(QLatin1Char('@')) && !rule.contains(QLatin1Char('.'))
                  && !rule.contains(QLatin1Char('#')) && !rule.contains(QLatin1Char('['))
                  && !rule.contains(QLatin1Char('/')) && !rule.contains(QLatin1Char('<'))) {
             values << rule; // 真正的固定文案规则才允许字面量兜底
@@ -831,25 +986,8 @@ static QVariantList evalOne(const QString &rawRule, const Context &ctx, bool asE
     if (values.isEmpty() && rule.contains(QLatin1Char('{'))
         && (rule.contains(QLatin1String("{{")) || QRegularExpression(
                 QStringLiteral("\\{\\$\\.[^}]*\\}")).match(rule).hasMatch())) {
-        QRegularExpression tplRe(QStringLiteral("\\{\\{?([^{}]+)\\}"));
-        QString result;
-        int last = 0;
-        QRegularExpressionMatchIterator it = tplRe.globalMatch(rule);
         bool replaced = false;
-        while (it.hasNext()) {
-            const QRegularExpressionMatch m = it.next();
-            const QString expr = m.captured(1).trimmed();
-            if (!expr.startsWith(QLatin1Char('$')))
-                continue;
-            const QVariantList found = evalJsonPath(expr, content);
-            result += rule.mid(last, m.capturedStart() - last);
-            if (!found.isEmpty()) {
-                result += found.first().toString();
-                replaced = true;
-            }
-            last = m.capturedEnd();
-        }
-        result += rule.mid(last);
+        const QString result = expandTemplate(rule, content, ctx, &replaced);
         if (replaced)
             values << result;
     }
@@ -895,6 +1033,17 @@ QVariantList evalElements(const QString &rule, const Context &ctx)
 
 QString evalFirst(const QString &rule, const Context &ctx)
 {
+    // `规则A&&规则B` 拼接：例如 `{$.score}•&&$.category&&$.tags`
+    const QStringList parts = splitAnd(rule);
+    if (parts.size() > 1) {
+        QString out;
+        for (const QString &p : parts) {
+            if (p.isEmpty())
+                continue;
+            out += evalFirst(p, ctx);
+        }
+        return out.trimmed();
+    }
     const QVariantList values = evalList(rule, ctx);
     return values.isEmpty() ? QString() : values.first().toString().trimmed();
 }
@@ -910,7 +1059,12 @@ QString evalOn(const QString &rule, const QVariant &item, const Context &ctx)
         c.content = item.toString();
     }
     QString r = rule.trimmed();
-    if (!r.startsWith(QLatin1Char('$')) && c.content.startsWith(QLatin1Char('{')))
+    // 只有 `title` 这种裸字段名才补 `$.`；模板 / 选择器 / 拼接规则不能加前缀，
+    // 否则 `{$.score}&&...` 会变成非法的 `$.{$.score}...`。
+    static const QRegularExpression bareKeyRe(
+        QStringLiteral("^[A-Za-z_][A-Za-z0-9_-]*$"));
+    if (!r.startsWith(QLatin1Char('$')) && c.content.startsWith(QLatin1Char('{'))
+        && bareKeyRe.match(r).hasMatch())
         r = QStringLiteral("$.") + r;
     return evalFirst(r, c);
 }

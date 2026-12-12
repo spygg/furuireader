@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.OpenableColumns;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
@@ -272,6 +273,56 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
         }
     }
 
+    // 本地书籍导入：SAF content://（或普通路径）复制到应用 files/imports/，
+    // Qt/QML 侧拿到的永远是可用绝对路径；同名文件覆盖，重复导入同一本书不会堆积副本。
+    public static String copyUriToBook(String uriStr)
+    {
+        try {
+            if (sActivity == null || uriStr == null || uriStr.length() == 0)
+                return "";
+            InputStream in;
+            String name = "import.txt";
+            if (uriStr.startsWith("content://")) {
+                Uri uri = Uri.parse(uriStr);
+                in = sActivity.getContentResolver().openInputStream(uri);
+                android.database.Cursor cursor = sActivity.getContentResolver().query(
+                        uri, null, null, null, null);
+                if (cursor != null) {
+                    int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (idx >= 0 && cursor.moveToFirst()) {
+                        String display = cursor.getString(idx);
+                        if (display != null && display.length() > 0)
+                            name = display;
+                    }
+                    cursor.close();
+                }
+            } else {
+                File src = new File(uriStr);
+                in = new FileInputStream(src);
+                name = src.getName();
+            }
+            if (in == null)
+                return "";
+            name = name.replace('\\', '_').replace('/', '_');
+            if (!name.toLowerCase().endsWith(".txt"))
+                name += ".txt";
+            File dir = new File(sActivity.getFilesDir(), "imports");
+            if (!dir.exists())
+                dir.mkdirs();
+            File out = new File(dir, name);
+            FileOutputStream fos = new FileOutputStream(out);
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0)
+                fos.write(buf, 0, n);
+            fos.close();
+            in.close();
+            return out.getAbsolutePath();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     // 意见反馈：把 SAF content:// 照片复制到应用 files/feedback/，供 FileProvider 分享。
     public static String copyUriToFeedback(String uriStr)
     {
@@ -340,6 +391,46 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    // Qt 侧读取顶部安全区用：返回状态栏高度的物理像素值。
+    // 比 WindowInsets 的首次上报更可靠（部分 ROM 冷启动会先给一个偏大的值）。
+    public static int statusBarHeightPx()
+    {
+        Activity activity = sActivity;
+        if (activity == null)
+            return 0;
+        try {
+            int id = activity.getResources()
+                    .getIdentifier("status_bar_height", "dimen", "android");
+            if (id > 0)
+                return activity.getResources().getDimensionPixelSize(id);
+        } catch (Throwable t) {
+            // 读取失败时由 Qt 侧回退到默认 24dp
+        }
+        return 0;
+    }
+
+    // Qt 侧读取底部导航栏高度用（三键导航机型）：沉浸阅读时导航栏已隐藏，返回 0。
+    public static int navigationBarHeightPx()
+    {
+        Activity activity = sActivity;
+        if (activity == null || sImmersive)
+            return 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsets insets = activity.getWindow().getDecorView().getRootWindowInsets();
+            if (insets != null)
+                return insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+        }
+        try {
+            int id = activity.getResources()
+                    .getIdentifier("navigation_bar_height", "dimen", "android");
+            if (id > 0)
+                return activity.getResources().getDimensionPixelSize(id);
+        } catch (Throwable t) {
+            // 读取失败时不做底部留白，由窗口底色兜底
+        }
+        return 0;
     }
 
     private static KeyEvent replaceKey(KeyEvent event, int newKeyCode)

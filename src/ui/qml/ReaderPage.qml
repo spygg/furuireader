@@ -584,7 +584,7 @@ Page {
         Layout.fillWidth: true
         Layout.preferredHeight: 30
         spacing: 8
-        Text { text: tsSlider.label; color: page.menuFgSub; font.pixelSize: 12; Layout.preferredWidth: 36 }
+        Text { text: tsSlider.label; color: page.menuFgSub; font.pixelSize: 12; Layout.preferredWidth: 48; elide: Text.ElideRight }
         Rectangle {
             width: 30; height: 26; radius: 4; color: page.menuChip
             Text { anchors.centerIn: parent; text: "−"; color: page.menuFg; font.pixelSize: 14 }
@@ -630,12 +630,21 @@ Page {
         anchors.fill: parent
         property real dragStartY: 0
         property real pressContentY: 0
+        // Android 手势导航（mandatorySystemGestures）在屏幕左右边缘保留了返回手势区：
+        // 从这里开始的横滑会出现系统橡皮筋反馈，并被判定为"返回上一步"（回书架）。
+        // 参考 legado ReadView 对系统手势 insets 的避让：应用侧不能再把这段滑动
+        // 解释成翻页，否则翻页与系统返回会同时生效。
+        readonly property real systemEdgeWidth: Qt.platform.os === "android"
+                                                ? Math.min(24, Math.max(16, page.width * 0.06)) : 0
+        property bool fromSystemEdge: false
         onPressed: {
             page.dragStartX = mouse.x
             dragStartY = mouse.y
             pressContentY = scrollFlick.contentY
             page.dragDelta = 0
             page.dragging = true
+            fromSystemEdge = systemEdgeWidth > 0
+                && (mouse.x <= systemEdgeWidth || mouse.x >= page.width - systemEdgeWidth)
         }
         onPositionChanged: {
             if (!page.dragging) return
@@ -643,13 +652,20 @@ Page {
             if (page.scrollMode && page.menuSheet === 0 && !page.menuVisible) {
                 const maxY = Math.max(0, scrollFlick.contentHeight - scrollFlick.height)
                 scrollFlick.contentY = page.qBound2(0, pressContentY - (mouse.y - dragStartY), maxY)
-            } else if (!page.scrollMode && !page.flipping && page.menuSheet === 0 && !page.menuVisible) {
-                if (Math.abs(page.dragDelta) > 30 && page.dragDelta < 0) {
-                    page.flipping = true
-                    page.flipForward = true
-                    page.flipTo = Math.min(page.pageIndex + 1, page.pageCount - 1)
-                    page.flipFrom = page.pageIndex
-                    page.flipProgress = Math.min(1, Math.abs(page.dragDelta) / page.width)
+            } else if (!page.scrollMode && !page.flipping
+                       && page.menuSheet === 0 && !page.menuVisible) {
+                // 边缘起点交给系统返回手势，不做应用内翻页
+                if (fromSystemEdge) return
+                if (Math.abs(page.dragDelta) > 30) {
+                    const forward = page.dragDelta < 0   // 左滑下一页，右滑上一页
+                    const target = forward ? page.pageIndex + 1 : page.pageIndex - 1
+                    if (target >= 0 && target < page.pageCount) {
+                        page.flipping = true
+                        page.flipForward = forward
+                        page.flipTo = target
+                        page.flipFrom = page.pageIndex
+                        page.flipProgress = Math.min(1, Math.abs(page.dragDelta) / page.width)
+                    }
                 }
             }
         }
@@ -669,17 +685,37 @@ Page {
                 page.dragDelta = 0
                 return
             }
+            // 边缘起点：横滑已由系统返回手势（橡皮筋 → 返回上一步/书架）接管，
+            // 应用侧不再翻页；短距离仍按九宫格点击处理。
+            if (fromSystemEdge && moved > 30) {
+                page.dragDelta = 0
+                return
+            }
             if (page.flipping && !flipAnim.running) {
-                if (moved > 30 && page.dragDelta < 0) {
+                if (moved > 30) {
+                    const forward = page.dragDelta < 0
                     page.flipping = false
-                    if (page.pageIndex >= page.pageCount - 1
-                        && app.currentChapterIndex < app.chapterCount - 1)
-                        app.nextChapter()
-                    else if (page.pageIndex < page.pageCount - 1)
-                        page.startFlip(page.pageIndex + 1, true)
+                    if (forward) {
+                        // 左滑：章末切下一章；否则完成当前章内的下一页动画
+                        if (page.pageIndex >= page.pageCount - 1
+                            && app.currentChapterIndex < app.chapterCount - 1)
+                            app.nextChapter()
+                        else if (page.pageIndex < page.pageCount - 1)
+                            page.startFlip(page.pageIndex + 1, true)
+                    } else {
+                        // 右滑上一页：章首切到上一章末页，第一章给提示
+                        page.turnPrev()
+                    }
                 } else {
                     page.flipping = false
                 }
+                page.dragDelta = 0
+                return
+            }
+            // 从当前章首/章尾继续往外滑：交给 turnNext/turnPrev 做跨章处理
+            if (!page.flipping && moved > 30) {
+                if (page.dragDelta < 0) page.turnNext()
+                else page.turnPrev()
                 page.dragDelta = 0
                 return
             }
@@ -692,6 +728,13 @@ Page {
                 }
             }
             page.dragDelta = 0
+        }
+        // 系统返回手势接管边缘滑动时会发 cancel 而不是 release，需要清掉拖拽态，
+        // 否则下次按下前的 dragging 残留会让点击/翻页判断出错。
+        onCanceled: {
+            page.dragging = false
+            page.dragDelta = 0
+            fromSystemEdge = false
         }
         onWheel: {
             if (wheel.angleDelta.y < 0) page.turnNext()
@@ -804,12 +847,13 @@ Page {
         id: brightnessBar
         z: 10
         anchors.left: parent.left
-        anchors.leftMargin: 12
+        // 竖向亮度条放在正文左边距内（正文默认左边距 24dp），避免滑条压住首列文字。
+        anchors.leftMargin: 2
         anchors.top: topBar.bottom
         anchors.bottom: bottomBar.top
         anchors.topMargin: 12
         anchors.bottomMargin: 12
-        width: 40
+        width: 22
         spacing: 6
         visible: page.menuVisible && page.menuSheet === 0
         opacity: visible ? 1 : 0
@@ -928,9 +972,26 @@ Page {
                 }
                 // 更多（书签等）
                 Item {
+                    id: moreBtn
                     width: 44; height: 44
                     Text { anchors.centerIn: parent; text: "⋮"; color: page.topFg; font.pixelSize: 18 }
                     MouseArea { anchors.fill: parent; onClicked: moreMenu.open() }
+
+                    // 菜单挂在按钮内部：打开时贴着 ⋮ 弹出，而不是跑到窗口左上角。
+                    Menu {
+                        id: moreMenu
+                        y: moreBtn.height
+                        x: moreBtn.width - width
+                        MenuItem { text: "添加书签"; onTriggered: app.addBookmark(app.currentChapterTitle) }
+                        MenuItem { text: "跳转到本章开头"; onTriggered: { page.pageIndex = 0; page.updateProgress() } }
+                        MenuItem { text: "全文搜索"; onTriggered: page.searchOpen = true }
+                        MenuItem { text: "界面设置"; onTriggered: page.menuSheet = 1 }
+                        MenuItem {
+                            text: app.downloading ? "取消缓存" : "缓存全书"
+                            onTriggered: app.downloading ? app.cancelDownload() : app.downloadAllChapters()
+                        }
+                        MenuItem { text: "导出 TXT"; onTriggered: app.exportBookTxt() }
+                    }
                 }
             }
             Label {
@@ -940,18 +1001,6 @@ Page {
                 color: page.topFgSub; font.pixelSize: 12
                 elide: Text.ElideRight; Layout.fillWidth: true
             }
-        }
-        Menu {
-            id: moreMenu
-            MenuItem { text: "添加书签"; onTriggered: app.addBookmark(app.currentChapterTitle) }
-            MenuItem { text: "跳转到本章开头"; onTriggered: { page.pageIndex = 0; page.updateProgress() } }
-            MenuItem { text: "全文搜索"; onTriggered: page.searchOpen = true }
-            MenuItem { text: "界面设置"; onTriggered: page.menuSheet = 1 }
-            MenuItem {
-                text: app.downloading ? "取消缓存" : "缓存全书"
-                onTriggered: app.downloading ? app.cancelDownload() : app.downloadAllChapters()
-            }
-            MenuItem { text: "导出 TXT"; onTriggered: app.exportBookTxt() }
         }
     }
 
@@ -1091,7 +1140,9 @@ Page {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: 340
+        // 面板高度按屏幕比例给足：固定 340dp 时排版页放不下全部选项，
+        // 底部「亮度」一行会被裁掉；内容仍超出时可在内容区上下滚动。
+        height: Math.min(parent.height * 0.66, 430)
         visible: page.menuSheet === 1
         color: page.menuBg
         // 背景点击拦截：防止点中面板空白处时穿透到正文层关闭面板
@@ -1111,10 +1162,10 @@ Page {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 34
-                spacing: 8
+                spacing: 4
                 Repeater {
                     model: [
-                        { label: "中/粗/细" },
+                        { label: "排版" },
                         { label: "字体" },
                         { label: "缩进" },
                         { label: "简繁" },
@@ -1122,23 +1173,37 @@ Page {
                         { label: "信息" }
                     ]
                     Rectangle {
-                        Layout.preferredWidth: 62
+                        // 等分宽度：固定 62dp × 6 会超出 360dp 手机屏幕，
+                        // 把右侧的「+」和数值一起挤出屏幕。
+                        Layout.fillWidth: true
                         Layout.preferredHeight: 28
                         radius: 4
                         color: interfaceContent.styleTab === index ? uiPalette.primary : page.menuChip
                         Text { anchors.centerIn: parent; text: modelData.label
-                               color: interfaceContent.styleTab === index ? "#FFFFFF" : page.menuFg; font.pixelSize: 12 }
+                               color: interfaceContent.styleTab === index ? "#FFFFFF" : page.menuFg
+                               font.pixelSize: 11; elide: Text.ElideRight; width: parent.width - 6
+                               horizontalAlignment: Text.AlignHCenter }
                         MouseArea { anchors.fill: parent; onClicked: interfaceContent.styleTab = index }
                     }
                 }
                 Item { Layout.fillWidth: true }
             }
 
-            // 内容区随标签切换
-            StackLayout {
+            // 内容区随标签切换；超出面板高度时可上下滚动
+            Flickable {
+                id: styleFlick
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: interfaceContent.styleTab
+                contentWidth: width
+                contentHeight: styleStack.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+
+                StackLayout {
+                    id: styleStack
+                    width: styleFlick.width
+                    height: Math.max(implicitHeight, styleFlick.height)
+                    currentIndex: interfaceContent.styleTab
 
                 // ---- 排版主面板（始终显示核心滑条） ----
                 ColumnLayout {
@@ -1202,10 +1267,16 @@ Page {
                                     { k: "none", label: "无动画" }
                                 ]
                                 Rectangle {
-                                    Layout.preferredWidth: 64; Layout.preferredHeight: 30; radius: 4
+                                    // 5 个动画选项等分宽度：固定 64dp × 5 会超出 360dp 屏幕，
+                                    // 把右侧「无动画」和下面的亮度滑条一起挤出屏幕。
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 56
+                                    Layout.preferredHeight: 30; radius: 4
                                     color: rc.pageAnim === modelData.k ? uiPalette.primary : page.menuChip
                                     Text { anchors.centerIn: parent; text: modelData.label
-                                           color: rc.pageAnim === modelData.k ? "#FFF" : page.menuFg; font.pixelSize: 12 }
+                                           color: rc.pageAnim === modelData.k ? "#FFF" : page.menuFg
+                                           font.pixelSize: 12; elide: Text.ElideRight; width: parent.width - 4
+                                           horizontalAlignment: Text.AlignHCenter }
                                     MouseArea { anchors.fill: parent; onClicked: rc.pageAnim = modelData.k }
                                 }
                             }
@@ -1368,6 +1439,7 @@ Page {
                         }
                         Label { text: app.brightness + "%"; color: page.menuFg; font.pixelSize: 12; Layout.preferredWidth: 40 }
                     }
+                    Item { Layout.preferredHeight: 8 }
                 }
 
                 // ---- 字体面板 ----
@@ -1386,8 +1458,10 @@ Page {
                             }
                         }
                     }
-                    RowLayout {
+                    // 字体按钮换行排布：字体列表变长时不会横向溢出屏幕。
+                    Flow {
                         Layout.fillWidth: true
+                        spacing: 6
                         Repeater {
                             model: rc.fontList
                             Rectangle {
@@ -1525,6 +1599,7 @@ Page {
                     Label { text: "总页数：" + page.pageCount; color: page.menuFg; font.pixelSize: 13 }
                     Item { Layout.fillHeight: true }
                 }
+            }
             }
         }
     }
@@ -1817,7 +1892,13 @@ Page {
         width: Math.min(560, page.width - 40)
         height: Math.min(420, page.height - 80)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        onOpened: searchField.text = ""
+        function runSearch() {
+            if (searchField.text.trim().length === 0)
+                return
+            resultList.model = app.searchInBook(searchField.text.trim())
+            resultList.searched = true
+        }
+        onOpened: { searchField.text = ""; resultList.searched = false; resultList.model = [] }
         onClosed: page.searchOpen = false
         background: Rectangle { color: page.menuBg; radius: 8 }
         contentItem: ColumnLayout {
@@ -1833,7 +1914,7 @@ Page {
                     Layout.alignment: Qt.AlignVCenter
                     placeholderText: "搜索本书全文…"
                     color: page.menuFg
-                    onAccepted: resultList.model = app.searchInBook(searchField.text)
+                    onAccepted: searchPopup.runSearch()
                 }
                 Rectangle {
                     Layout.preferredWidth: 64
@@ -1844,7 +1925,7 @@ Page {
                     Text { anchors.centerIn: parent; text: "搜索"; color: "#FFF"; font.pixelSize: 13 }
                     MouseArea {
                         anchors.fill: parent
-                        onClicked: resultList.model = app.searchInBook(searchField.text)
+                        onClicked: searchPopup.runSearch()
                     }
                 }
             }
@@ -1854,6 +1935,7 @@ Page {
                 Layout.fillHeight: true
                 clip: true
                 model: []
+                property bool searched: false
                 delegate: ItemDelegate {
                     width: resultList.width
                     height: 56
@@ -1867,6 +1949,15 @@ Page {
                         page.searchOpen = false
                         app.loadChapter(modelData.chapterIndex)
                     }
+                }
+                Text {
+                    anchors.centerIn: parent
+                    width: resultList.width - 40
+                    z: 2
+                    visible: resultList.searched && resultList.count === 0
+                    text: "没有找到「" + searchField.text.trim() + "」"
+                    color: page.menuFgSub; font.pixelSize: 13
+                    horizontalAlignment: Text.AlignHCenter
                 }
             }
         }

@@ -63,6 +63,28 @@ int main(int argc, char *argv[])
     check("HTML 转正文", RuleEngine::htmlToText(QStringLiteral("<p>第一段</p><br><p>第二段</p>")),
           QStringLiteral("第一段\n\n第二段"));
 
+    // legado 规则前缀与模板（从 reference/legado 迁移）
+    RuleEngine::Context prefixed = html;
+    prefixed.content = QStringLiteral("<div class='item'><a href='/p/7'>标记</a></div>");
+    check("@@ 默认规则前缀", RuleEngine::evalFirst(QStringLiteral("@@.item a@text"), prefixed),
+          QStringLiteral("标记"));
+    check("@CSS: 前缀", RuleEngine::evalFirst(QStringLiteral("@CSS:.item a@href"), prefixed),
+          QStringLiteral("/p/7"));
+    check("@Json: 前缀", RuleEngine::evalFirst(QStringLiteral("@Json:data.title"),
+          RuleEngine::Context{QStringLiteral("{\"data\":{\"title\":\"标题\"}}"), QString(), {}, {}, {}, {}}),
+          QStringLiteral("标题"));
+    check("@XPath: 属性", RuleEngine::evalFirst(
+          QStringLiteral("@XPath://div[@class='item']/a/@href"), prefixed), QStringLiteral("/p/7"));
+    check("XPath 简写 text()", RuleEngine::evalFirst(
+          QStringLiteral("//div[@class='item']/a/text()"), prefixed), QStringLiteral("标记"));
+    RuleEngine::Context tplCtx;
+    tplCtx.content = QStringLiteral("{}");
+    tplCtx.vars.insert(QStringLiteral("key"), QStringLiteral("小说"));
+    check("@get: 模板变量", RuleEngine::evalFirst(
+          QStringLiteral("{{@get:key}}"), tplCtx), QStringLiteral("小说"));
+    check("JS 模板", RuleEngine::evalFirst(
+          QStringLiteral("{{\"A\"+\"B\"}}"), tplCtx), QStringLiteral("AB"));
+
     check("相对 URL", RuleEngine::absoluteUrl(QStringLiteral("https://x.com/a/b"),
                                               QStringLiteral("../c")),
           QStringLiteral("https://x.com/c"));

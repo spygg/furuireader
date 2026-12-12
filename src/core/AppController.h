@@ -71,6 +71,7 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
     void setChapters(const QVector<Chapter> &chapters);
+    void setCurrentIndex(int index);
     void refreshCurrent();
 
 private:

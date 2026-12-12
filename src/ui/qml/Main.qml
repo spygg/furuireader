@@ -155,14 +155,14 @@ ApplicationWindow {
     Component { id: tocComp; TocPage { nav: shell } }
     Component { id: readerComp; ReaderPage { nav: shell } }
 
-    // 顶部状态栏 / 挖孔条的底色：Android 状态栏已设为透明，Qt 会把内容区
-    // 让到状态栏下方，这里用负 topMargin 反向延伸，让挖孔那条也由 App 自己画。
+    // 顶部状态栏 / 挖孔条的底色：Android 状态栏已设为透明，窗口铺到状态栏下方，
+    // 这里直接在 0..osSafeTop 画一条与页面顶栏同色的底；页面内容整体下移
+    // osSafeTop，避免压到状态栏。
     Rectangle {
         id: topSafeBand
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.topMargin: -platform.osSafeTop
         height: platform.osSafeTop
         visible: height > 0.5
         color: shell.readerMode
@@ -173,6 +173,9 @@ ApplicationWindow {
     ColumnLayout {
         id: shellRoot
         anchors.fill: parent
+        anchors.topMargin: platform.osSafeTop
+        // 三键导航机型底部留白：沉浸阅读时 Java 侧返回 0，窗口底色与页面一致不会露灰边。
+        anchors.bottomMargin: platform.osSafeBottom
         spacing: 0
         // 返回键兜底：焦点在页面子控件时事件沿父链冒泡到这里（onClosing 之外的
         // 第二道保险，部分 ROM 上返回键不会走窗口关闭流程）。
@@ -317,8 +320,12 @@ ApplicationWindow {
                 }
 
                 Rectangle {
-                    visible: shell.width < 800
-                             && !(stack.currentItem && stack.currentItem.pageName === "reader")
+                    // 只在「书架/发现/订阅/书源/替换规则/设置」这些一级页面显示底部 Tab；
+                    // 详情、目录、搜索、阅读等二级页面隐藏，把纵向空间留给内容。
+                    readonly property var tabPages: ["shelf", "explore", "rss", "source",
+                                                     "replaceRules", "settings"]
+                    readonly property string curPage: stack.currentItem ? stack.currentItem.pageName : ""
+                    visible: shell.width < 800 && tabPages.indexOf(curPage) >= 0
                     Layout.fillWidth: true
                     height: 56
                     color: uiPalette.surface
@@ -404,6 +411,16 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        // 关闭 Qt 6.9+ 自动安全区 padding：本机冷启动首帧 inset 上报为 160px
+        // （真实状态栏 48px），会把整个界面往下顶 56dp，旋转后才恢复。
+        // 现在改由 platform.osSafeTop（系统资源 status_bar_height）自行留白。
+        // 运行时赋值：Qt5 的 ApplicationWindow 没有这些属性，避免加载报错。
+        if (shell.topPadding !== undefined) {
+            shell.topPadding = 0
+            shell.bottomPadding = 0
+            shell.leftPadding = 0
+            shell.rightPadding = 0
+        }
         if (stack.depth === 0)
             stack.push(shelfComp)
         app.checkIncomingBook()

@@ -11,6 +11,37 @@ Page {
     title: (curTab === 0 ? "目录 · " : "书签 · ") + app.currentBookName
     background: Rectangle { color: uiPalette.bg }
 
+    // 打开目录时自动滚到当前章节（legado 行为），避免 2000 章的书要手动翻。
+    // 必须等 ListView 完成布局拿到高度后再定位，否则 Center 会按 height=0 计算。
+    // 布局期间 positionViewAtIndex 可能被同帧的布局重置，所以延迟到下一帧再调用。
+    function scrollToCurrent() {
+        if (page.curTab !== 0 || list.count === 0 || app.currentChapterIndex < 0)
+            return
+        if (list.height <= 0)
+            return
+        list.positionViewAtIndex(Math.min(app.currentChapterIndex, list.count - 1),
+                                 ListView.Center)
+    }
+    Component.onCompleted: Qt.callLater(scrollToCurrent)
+    // 兜底：StackView 完成转场后再定位一次（部分设备首帧高度为 0）。
+    Timer {
+        interval: 350
+        running: true
+        repeat: false
+        onTriggered: page.scrollToCurrent()
+    }
+
+    // 返回入口：目录是二级页面（底部 Tab 隐藏），桌面端也要能明确回到阅读页。
+    Item {
+        anchors.left: parent.left
+        anchors.leftMargin: 4
+        anchors.top: parent.top
+        anchors.topMargin: 4
+        width: 36; height: 34
+        GlyphIcon { anchors.centerIn: parent; name: "back"; size: 18; color: uiPalette.text }
+        MouseArea { anchors.fill: parent; onClicked: nav.back() }
+    }
+
     // Tab 切换（目录 / 书签）
     Row {
         id: tabs
@@ -43,6 +74,8 @@ Page {
         spacing: 1
         visible: page.curTab === 0
         model: app.chapters
+        onHeightChanged: if (height > 0) Qt.callLater(page.scrollToCurrent)
+        onCountChanged: Qt.callLater(page.scrollToCurrent)
         delegate: Rectangle {
             width: list.width - 4
             height: 48

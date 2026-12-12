@@ -197,6 +197,16 @@ void ChapterListModel::setChapters(const QVector<Chapter> &chapters)
     endResetModel();
 }
 
+void ChapterListModel::setCurrentIndex(int index)
+{
+    if (m_current == index)
+        return;
+    m_current = index;
+    if (!m_chapters.isEmpty())
+        emit dataChanged(this->index(0), this->index(int(m_chapters.size()) - 1),
+                         {CurrentRole});
+}
+
 void ChapterListModel::refreshCurrent()
 {
     emit dataChanged(index(0), index(qMax(0, m_chapters.size() - 1)), {CurrentRole});
@@ -2989,7 +2999,7 @@ void AppController::loadChapter(int index)
     m_currentChapterTitle = c.title;
     m_currentContent.clear();
     m_rawContent.clear();
-    m_chapters.refreshCurrent();
+    m_chapters.setCurrentIndex(index);
 
     Book *book = JsonStore::instance()->findBook(m_currentBook.url);
     if (book) {

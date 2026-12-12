@@ -16,6 +16,8 @@ class PlatformAdapter : public QObject {
     // Qt 已为状态栏/挖孔让出的顶部高度（Android 状态栏透明后，窗口级背景要
     // 反向延伸这么多才能盖住挖孔条）。桌面恒为 0。
     Q_PROPERTY(qreal osSafeTop READ osSafeTop NOTIFY insetsChanged)
+    // Android 底部导航栏高度（沉浸阅读 / 手势导航时为 0），用于避免底部控件被三键栏遮住。
+    Q_PROPERTY(qreal osSafeBottom READ osSafeBottom NOTIFY insetsChanged)
 
 public:
     explicit PlatformAdapter(QObject *parent = nullptr);
@@ -27,6 +29,7 @@ public:
     QString dataDir() const;
     int batteryLevel() const;
     qreal osSafeTop() const { return m_osSafeTop; }
+    qreal osSafeBottom() const { return m_osSafeBottom; }
 
     // 窗口尺寸/旋转/安全区变化时重算顶部安全区（QML 在启动和尺寸变化时调用）
     Q_INVOKABLE void refreshInsets(QQuickWindow *window);
@@ -34,6 +37,9 @@ public:
     Q_INVOKABLE QString toFileUrl(const QString &path) const;
     Q_INVOKABLE QString localPath(const QString &url) const;
     Q_INVOKABLE void openExternal(const QString &url) const;
+
+    // 本地书籍导入：Android SAF content:// → 应用私有可读取的绝对路径；桌面原样返回本地路径。
+    Q_INVOKABLE QString importBookUri(const QString &uri) const;
 
     // 意见反馈：照片（Android SAF content:// → 应用私有目录）与邮件发送
     Q_INVOKABLE QString attachPhoto(const QString &uri) const;
@@ -59,5 +65,6 @@ signals:
 
 private:
     qreal m_osSafeTop = 0;
+    qreal m_osSafeBottom = 0;
     QPointer<QQuickWindow> m_insetWindow;
 };

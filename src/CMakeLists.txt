@@ -75,6 +75,7 @@ set(CORE_FILES
 set(UI_FILES
     ui/main.cpp
     ui/PlatformAdapter.h ui/PlatformAdapter.cpp
+    ui/i18n.qrc
     ui/qml.qrc
     ui/qml/Main.qml
     ui/qml/Theme.qml

@@ -9,14 +9,50 @@ Page {
     title: "设置"
     background: Rectangle { color: uiPalette.bg }
 
+    readonly property color barText: platform.isMobile ? "#FFFFFF" : uiPalette.text
+    readonly property color barBg: platform.isMobile ? uiPalette.primary : uiPalette.surface
+
     Component.onCompleted: {
         app.refreshCacheStats()
         // 启动后静默检查一次更新（失败不打扰）
         updates.check(true)
     }
 
+    // 顶栏：与其他一级页面保持一致，标题固定显示，避免顶部突兀地留一条空白。
+    Rectangle {
+        id: bar
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 52
+        color: barBg
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 16
+            anchors.rightMargin: 12
+            spacing: 8
+            Text {
+                text: "设置"
+                color: page.barText
+                font.pixelSize: 18
+                font.bold: true
+                verticalAlignment: Text.AlignVCenter
+            }
+            Item { Layout.fillWidth: true }
+            Text {
+                text: "v" + Qt.application.version
+                color: platform.isMobile ? Qt.rgba(1, 1, 1, 0.72) : uiPalette.subText
+                font.pixelSize: 12
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+    }
+
     Flickable {
-        anchors.fill: parent
+        anchors.top: bar.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         anchors.margins: 12
         contentHeight: column.implicitHeight + 24
         clip: true
@@ -80,7 +116,7 @@ Page {
                             value: app.paragraphIndent
                             onValueChanged: app.paragraphIndent = value
                         }
-                        Label { text: "全角空格数"; color: uiPalette.subText; Layout.fillWidth: true }
+                        Label { text: "全角空格"; color: uiPalette.subText; Layout.fillWidth: true; elide: Text.ElideRight }
                     }
                     Rectangle { Layout.fillWidth: true; height: 1; color: uiPalette.divider }
                     RowLayout {
@@ -210,7 +246,7 @@ Page {
                                 Layout.fillWidth: true
                                 spacing: 2
                                 Label { text: "导出书源"; color: uiPalette.text; font.pixelSize: 14 }
-                                Label { text: "保存到 " + app.dataDir + "/bookSources-export.json"; color: uiPalette.subText; font.pixelSize: 11; elide: Text.ElideRight }
+                                Label { text: "保存到 " + app.dataDir + "/bookSources-export.json"; color: uiPalette.subText; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                             }
                             GlyphIcon { name: "chevron"; size: 17; color: uiPalette.borderStrong }
                         }
@@ -659,7 +695,9 @@ Page {
         anchors.centerIn: parent
         modal: true
         width: Math.min(page.width - 24, 480)
-        height: Math.min(page.height - 120, 420)
+        // 按内容自适应高度：没有更新说明时不要留一大块空白。
+        height: Math.min(page.height - 120,
+                         210 + (notesScroll.visible ? Math.min(notesLabel.implicitHeight, 150) : 0))
         title: "在线升级"
         standardButtons: Dialog.Close
         contentItem: Item {

@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Controls.Material 2.15
 import QtQuick.Layouts 1.15
+import QtQuick.Dialogs
 
 Page {
     id: page
@@ -12,6 +13,8 @@ Page {
 
     readonly property color barText: platform.isMobile ? "#FFFFFF" : uiPalette.text
     readonly property color barBg: platform.isMobile ? uiPalette.primary : uiPalette.surface
+    // 360dp 手机上放不下 4 个带文字的操作按钮：窄屏只留图标。
+    readonly property bool compact: width < 600
     property int menuRow: -1
 
     // 导入进行中：点击导入后先让遮罩动画画出来；核心层读取 / 解析放 worker，
@@ -90,30 +93,39 @@ Page {
             anchors.rightMargin: 12
             spacing: 2
 
+            Text {
+                text: "书源"
+                color: barText
+                font.pixelSize: 18
+                font.bold: true
+                verticalAlignment: Text.AlignVCenter
+                Layout.leftMargin: 6
+                Layout.rightMargin: 6
+            }
+            Item { Layout.fillWidth: true }
+
             Button {
                 id: fileBtn
-                text: "文件导入"
+                text: page.compact ? "" : "文件导入"
                 flat: true
                 onClicked: {
                     if (filePath.text.length > 0) {
                         page.beginFileImport(filePath.text)
                         filePath.clear()
                     } else {
-                        importPanel.visible = !importPanel.visible
-                        if (importPanel.visible)
-                            urlPanel.visible = false
+                        sourceFileDialog.open()
                     }
                 }
                 contentItem: RowLayout {
                     spacing: 6
                     GlyphIcon { name: "folder"; size: 17; color: barText }
-                    Text { text: fileBtn.text; color: barText; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter }
+                    Text { visible: fileBtn.text.length > 0; text: fileBtn.text; color: barText; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter }
                 }
                 background: Rectangle { color: "transparent" }
             }
             Button {
                 id: pasteBtn
-                text: "粘贴 JSON"
+                text: page.compact ? "" : "粘贴 JSON"
                 flat: true
                 onClicked: {
                     importPanel.visible = !importPanel.visible
@@ -123,13 +135,13 @@ Page {
                 contentItem: RowLayout {
                     spacing: 6
                     GlyphIcon { name: "import"; size: 17; color: barText }
-                    Text { text: pasteBtn.text; color: barText; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter }
+                    Text { visible: pasteBtn.text.length > 0; text: pasteBtn.text; color: barText; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter }
                 }
                 background: Rectangle { color: "transparent" }
             }
             Button {
                 id: urlBtn
-                text: "网络导入"
+                text: page.compact ? "" : "网络导入"
                 flat: true
                 onClicked: {
                     urlPanel.visible = !urlPanel.visible
@@ -139,23 +151,22 @@ Page {
                 contentItem: RowLayout {
                     spacing: 6
                     GlyphIcon { name: "search"; size: 17; color: barText }
-                    Text { text: urlBtn.text; color: barText; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter }
+                    Text { visible: urlBtn.text.length > 0; text: urlBtn.text; color: barText; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter }
                 }
                 background: Rectangle { color: "transparent" }
             }
             Button {
                 id: addBtn
-                text: "新增"
+                text: page.compact ? "" : "新增"
                 flat: true
                 onClicked: sourceEditor.openFor(-1)
                 contentItem: RowLayout {
                     spacing: 6
                     GlyphIcon { name: "add"; size: 17; color: barText }
-                    Text { text: addBtn.text; color: barText; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter }
+                    Text { visible: addBtn.text.length > 0; text: addBtn.text; color: barText; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter }
                 }
                 background: Rectangle { color: "transparent" }
             }
-            Item { Layout.fillWidth: true }
             Rectangle {
                 radius: 11; height: 22; implicitWidth: 58
                 color: platform.isMobile ? Qt.rgba(1,1,1,0.18) : uiPalette.primaryLight
@@ -402,4 +413,20 @@ Page {
 
     SourceEditDialog { id: sourceEditor }
     SourceDebugDialog { id: sourceDebugger }
+
+    // Android 上直接选文件导入（SAF），不必手动输入路径。
+    FileDialog {
+        id: sourceFileDialog
+        title: "选择书源 JSON 文件"
+        nameFilters: ["JSON 文件 (*.json)", "所有文件 (*)"]
+        onAccepted: {
+            var p = ""
+            if (selectedFiles && selectedFiles.length > 0)
+                p = selectedFiles[0].toString()
+            else if (fileUrls && fileUrls.length > 0)
+                p = fileUrls[0].toString()
+            if (p.length > 0)
+                page.beginFileImport(p)
+        }
+    }
 }

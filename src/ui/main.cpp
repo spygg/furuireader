@@ -13,6 +13,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QTranslator>
 
 int main(int argc, char *argv[])
 {
@@ -26,6 +27,12 @@ int main(int argc, char *argv[])
     QGuiApplication::setOrganizationName(QStringLiteral("Furui"));
     QGuiApplication::setApplicationVersion(QStringLiteral(FURUI_READER_VERSION));
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
+
+    // Qt 内置文案（对话框 OK/Cancel/Close 等）默认是英文；加载 qtbase 中文翻译，
+    // 让系统标准按钮与控件提示保持中文。
+    QTranslator qtTranslator;
+    if (qtTranslator.load(QStringLiteral(":/i18n/qtbase_zh_CN.qm")))
+        app.installTranslator(&qtTranslator);
 
     // 数据目录在引擎创建前初始化好，QML 第一次读 app.dataDir 就有值
     QDir().mkpath(Settings::dataDir());
