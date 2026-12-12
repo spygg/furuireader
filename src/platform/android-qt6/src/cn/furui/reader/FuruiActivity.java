@@ -2,6 +2,7 @@ package cn.furui.reader;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.view.KeyEvent;
@@ -35,7 +36,42 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
     public void onCreate(android.os.Bundle savedInstanceState)
     {
         super.onCreate(savedInstanceState);
+        // 参考福瑞音乐 / legado：状态栏透明 + LAYOUT_FULLSCREEN，让 QML 窗口铺到
+        // 状态栏与挖孔区下方，由 QML 自己画底色；否则全面屏手势机型上挖孔那条
+        // 会露出一截系统底色（用户反馈「挖孔区域不能自绘」）。
+        setupTransparentStatusBar();
         handleViewIntent(getIntent());
+    }
+
+    // 透明状态栏 + 挖孔 SHORT_EDGES：窗口可以延伸进挖孔区域，配合 QML 窗口底色
+    // 把状态栏/挖孔条一起画出来。setDecorFitsSystemWindows(true) 与
+    // LAYOUT_FULLSCREEN 的组合与福瑞音乐一致（真机验证过状态栏区域可由 QML 自绘）。
+    @SuppressWarnings("deprecation")
+    private void setupTransparentStatusBar()
+    {
+        try {
+            Window window = getWindow();
+            if (window == null)
+                return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WindowManager.LayoutParams lp = window.getAttributes();
+                lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(lp);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                window.setDecorFitsSystemWindows(true);
+            View decor = window.getDecorView();
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                    | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP)
+                window.setStatusBarColor(Color.TRANSPARENT);
+        } catch (Throwable t) {
+            // 个别 ROM 不支持时保持普通窗口，不影响使用
+        }
     }
 
     @Override
@@ -147,10 +183,11 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
                 return;
             View decor = window.getDecorView();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                // 由系统绘制状态栏背景，颜色跟随阅读主题；不再改 DecorView 底色，
-                // 否则退出阅读后可能把整个窗口底色留成阅读背景色。
+                // 状态栏保持透明：底色由 QML 窗口背景统一绘制（含挖孔区），
+                // sStatusBarColor 只用来决定图标明暗。若在这里重新涂成不透明色，
+                // 全面屏手势机型上挖孔条又会变成系统底色。
                 window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-                window.setStatusBarColor(sStatusBarColor);
+                window.setStatusBarColor(Color.TRANSPARENT);
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowInsetsController controller = window.getInsetsController();
@@ -195,7 +232,10 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
                 }
             } else {
                 View decor = window.getDecorView();
-                int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
+                // LAYOUT_FULLSCREEN 必须保留：否则取消沉浸式时内容区会被系统
+                // 重新挤回状态栏下方，挖孔条又露出来。
+                int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
                 if (enable)
                     flags |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;

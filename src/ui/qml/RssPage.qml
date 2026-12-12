@@ -183,7 +183,10 @@ Page {
 
         footer: Item {
             width: list.width
-            height: app.rssSources.length > 0 ? 44 : 0
+            // 空列表时 ListView 仍会把 footer 放在内容起点 (0,0)，高度 0 也照样
+            // 画子项 —— 提示文字会跑到顶部被裁掉一半（用户反馈「被遮挡」）。
+            visible: app.rssSources.length > 0
+            height: visible ? 44 : 0
             Text {
                 anchors.centerIn: parent
                 text: "长按订阅源可编辑、启用 / 停用或删除"

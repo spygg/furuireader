@@ -122,6 +122,18 @@ if(READER_HAS_EDGE_TTS)
     target_compile_definitions(FuruiCore PUBLIC FURUI_HAVE_EDGE_TTS=1)
 endif()
 
+option(FURUI_BUILD_TESTS "构建单元测试 / 回归测试" OFF)
+if(FURUI_BUILD_TESTS)
+    enable_testing()
+    find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Test)
+
+    add_executable(AppControllerRaceTest tests/AppControllerRaceTest.cpp)
+    target_link_libraries(AppControllerRaceTest PRIVATE
+        FuruiCore
+        ${QT}::Core ${QT}::Gui ${QT}::Network ${QT}::Qml ${QT}::Test)
+    add_test(NAME AppControllerRaceTest COMMAND AppControllerRaceTest)
+endif()
+
 option(FURUI_BUILD_PROBE "构建书源规则 / 本地书自检工具" OFF)
 if(FURUI_BUILD_PROBE)
     add_executable(RuleProbe tools/rule_probe.cpp)

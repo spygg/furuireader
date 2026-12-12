@@ -95,7 +95,10 @@ Rectangle {
 
         Image {
             source: "qrc:/icons/app.png"
-            width: 22; height: 22
+            // 在 RowLayout 里直接写 width/height 无效：布局按 implicitWidth/Height
+            // （即原图 256x256）排布，图标会被放大到整个顶栏。必须用 Layout.preferred*。
+            Layout.preferredWidth: 22
+            Layout.preferredHeight: 22
             fillMode: Image.PreserveAspectFit
             mipmap: true
             Layout.alignment: Qt.AlignVCenter

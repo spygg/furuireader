@@ -80,6 +80,9 @@ private:
 
 class SourceListModel : public QAbstractListModel {
     Q_OBJECT
+    // 书源页右上角计数与空状态都绑定 app.sources.count；缺这个属性会显示
+    // “undefined 个”，空列表也不会出现提示。
+    Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
 public:
     enum Roles { UrlRole = Qt::UserRole + 1, NameRole, GroupRole, TypeRole, EnabledRole };
     Q_ENUM(Roles)
@@ -89,6 +92,11 @@ public:
     QHash<int, QByteArray> roleNames() const override;
     Q_INVOKABLE QVariantMap get(int row) const;
     void setSources(const QVector<BookSource> &sources);
+    // 批量导入：更新已有源 + 一次 insert 新源，不整表 reset。
+    void mergeSources(const QVector<BookSource> &sources);
+
+signals:
+    void countChanged();
 
 private:
     QVector<BookSource> m_sources;
@@ -364,6 +372,7 @@ signals:
 private:
     void setStatus(const QString &text);
     void setBusy(bool busy);
+    void openBookInternal(const QString &url, const QString &origin, bool invalidateRequests);
     void refreshShelf();
     void refreshSources();
     void refreshExploreSources();
@@ -380,9 +389,33 @@ private:
     void openRssArticleByKey(const QString &origin, const QString &link);
     void parseRssFeed(const RssSource &source, const QString &body, const QString &baseUrl);
     void startSearch(const QString &key, bool trackHistory);
+    // 分批准备搜索请求（fillTemplate 可能跑 JS），避免一次性卡住 UI 线程
+    void searchNextSource();
     void parseRemoteSearch(const QString &key, const BookSource &source, const QString &html);
-    void parseToc(const Book &book, const QByteArray &data);
-    void parseRemoteContent(const Book &book, const Chapter &chapter, const QByteArray &data);
+    void parseToc(const Book &book, const QByteArray &data, int bookGeneration);
+    void parseRemoteContent(const Book &book, const Chapter &chapter, const QByteArray &data,
+                            int bookGeneration, int chapterIndex);
+
+    // 打开书籍 / 换源世代：旧书目录与正文回调不得覆盖当前书。
+    // 书源导入：文件读取 / JSON 解析放到 worker；结果只在 UI 线程排队提交。
+    void scheduleSourceImportText(const QString &text);
+    void scheduleSourceImportTextStarted(const QString &text);
+    void scheduleSourceImportFile(const QString &file);
+    void beginSourceImport();
+    void finishSourceImport(const QVector<BookSource> &list, const QString &error,
+                            const QString &failureMessage = QString());
+    void completeSourceImport(const QString &status);
+
+    void invalidateBookRequests();
+    bool isBookRequestCurrent(int bookGeneration, const QString &bookUrl,
+                              const QString &origin) const;
+    bool isChapterRequestCurrent(int bookGeneration, const QString &bookUrl,
+                                 const QString &origin, const QString &chapterUrl,
+                                 int chapterIndex) const;
+    void finishBookRequest(int bookGeneration);
+    void finishChapterRequest(int bookGeneration, const QString &bookUrl,
+                              const QString &origin, const QString &chapterUrl,
+                              int chapterIndex);
     // Content 规则 → 纯文本（换源/缓存共用）
     QString extractContent(const BookSource &source, const Book &book,
                            const Chapter &chapter, const QByteArray &data) const;
@@ -454,6 +487,8 @@ private:
     QString m_currentContent;
     QString m_rawContent;          // 净化前正文，规则变更后可即时重算
     int m_currentChapterIndex = -1;
+    // 每次打开 / 换源 / 离开当前书籍递增；异步回调只认最新世代。
+    int m_bookGeneration = 0;
     int m_progress = 0;
     int m_fontSize = 22;
     double m_lineHeight = 1.7;
@@ -466,6 +501,12 @@ private:
     bool m_sourceDebugging = false;
     void appendSourceDebug(const QString &line);
     int m_pendingSearches = 0;
+    int m_sourceImportPending = 0;
+    bool m_sourceImportOwnsBusy = false;
+    // 待准备请求的书源队列；分帧处理，防止换源/搜索时 UI 卡顿
+    QVector<BookSource> m_searchQueue;
+    QString m_searchWord;
+    int m_searchGeneration = 0;        // 新搜索会让上一轮的回调/定时器失效
     bool m_changeSourceMode = false;   // 换源搜索：仅保留与当前书同名的结果
     QString m_changeSourceAuthor;      // 换源：当前书作者（同名优先）
     bool m_downloading = false;        // 全书缓存进行中

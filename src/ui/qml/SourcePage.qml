@@ -14,6 +14,69 @@ Page {
     readonly property color barBg: platform.isMobile ? uiPalette.primary : uiPalette.surface
     property int menuRow: -1
 
+    // 导入进行中：点击导入后先让遮罩动画画出来；核心层读取 / 解析放 worker，
+    // 结束时隐藏（用户反馈导入没有任何反馈，不知道是否点上了）。
+    property bool importing: false
+    property string pendingText: ""
+    property string pendingFile: ""
+
+    function beginFileImport(path) {
+        if (!path || path.length === 0)
+            return
+        pendingFile = path
+        pendingText = ""
+        importing = true
+        importTimer.restart()
+    }
+
+    function beginTextImport(text) {
+        if (!text || text.trim().length === 0)
+            return
+        pendingFile = ""
+        pendingText = text
+        importing = true
+        importTimer.restart()
+    }
+
+    function beginUrlImport() {
+        const url = urlField.text.trim()
+        if (url.length === 0)
+            return
+        importing = true
+        app.importSourcesFromUrl(url)
+    }
+
+    // 延迟一帧让遮罩先绘制；读取 / 解析不阻塞 UI 线程。
+    Timer {
+        id: importTimer
+        interval: 40
+        onTriggered: {
+            if (page.pendingFile.length > 0)
+                app.importSourcesFromFile(page.pendingFile)
+            else if (page.pendingText.length > 0)
+                app.importSourcesFromText(page.pendingText)
+            page.pendingFile = ""
+            page.pendingText = ""
+            // importing 在核心层发布最终状态后由 onStatusChanged 收起。
+        }
+    }
+
+    Connections {
+        target: app
+        // 网络导入 + worker 解析 + 排队提交都完成后才收起动画。
+        function onStatusChanged() {
+            if (!page.importing)
+                return
+            if (app.statusMessage.indexOf("已导入") === 0
+                || app.statusMessage.indexOf("未识别到书源") === 0
+                || app.statusMessage.indexOf("书源导入失败") === 0
+                || app.statusMessage.indexOf("书源下载失败") === 0
+                || app.statusMessage.indexOf("书源文件读取失败") === 0
+                || app.statusMessage.indexOf("请输入书源链接") === 0)
+                page.importing = false
+        }
+    }
+
     Rectangle {
         id: bar
         anchors.top: parent.top
@@ -33,7 +96,7 @@ Page {
                 flat: true
                 onClicked: {
                     if (filePath.text.length > 0) {
-                        app.importSourcesFromFile(filePath.text)
+                        page.beginFileImport(filePath.text)
                         filePath.clear()
                     } else {
                         importPanel.visible = !importPanel.visible
@@ -140,7 +203,7 @@ Page {
                 Layout.alignment: Qt.AlignRight
                 onClicked: {
                     if (jsonArea.text.trim().length > 0) {
-                        app.importSourcesFromText(jsonArea.text)
+                        page.beginTextImport(jsonArea.text)
                         jsonArea.clear()
                         importPanel.visible = false
                     }
@@ -168,7 +231,7 @@ Page {
                 color: uiPalette.text
                 selectByMouse: true
                 background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
-                onAccepted: if (importUrlBtn.enabled) app.importSourcesFromUrl(urlField.text.trim())
+                onAccepted: if (importUrlBtn.enabled) page.beginUrlImport()
             }
             Button {
                 id: importUrlBtn
@@ -176,9 +239,7 @@ Page {
                 highlighted: true
                 enabled: !app.busy && urlField.text.trim().length > 0
                 Layout.alignment: Qt.AlignRight
-                onClicked: {
-                    app.importSourcesFromUrl(urlField.text.trim())
-                }
+                onClicked: page.beginUrlImport()
             }
         }
         Connections {
@@ -195,12 +256,15 @@ Page {
 
     ListView {
         id: list
-        anchors.top: {
-            if (importPanel.visible && urlPanel.visible)
-                return Math.max(importPanel.bottom, urlPanel.bottom)
-            if (importPanel.visible) return importPanel.bottom
-            if (urlPanel.visible) return urlPanel.bottom
-            return bar.bottom
+        anchors.top: bar.bottom
+        // 两个面板高度不同且可能有一帧同时可见（按钮里先开一个再关另一个），
+        // 这里用数值 topMargin 取较高者；直接比较 anchor line 会得到
+        // “Unable to assign double to QQuickAnchorLine”，列表顶部会失效。
+        anchors.topMargin: {
+            var m = 0
+            if (importPanel.visible) m = Math.max(m, importPanel.height)
+            if (urlPanel.visible) m = Math.max(m, urlPanel.height)
+            return m
         }
         anchors.left: parent.left
         anchors.right: parent.right
@@ -286,6 +350,34 @@ Page {
             anchors.horizontalCenter: parent.horizontalCenter
             text: "导入 legado 书源 JSON，或点击「新增」手动创建"
             color: uiPalette.subText; font.pixelSize: 12
+        }
+    }
+
+    // 导入遮罩：挡住重复点击，转圈表示正在解析 / 下载。
+    Rectangle {
+        id: importOverlay
+        anchors.fill: parent
+        visible: page.importing
+        color: Qt.rgba(0, 0, 0, 0.35)
+        z: 100
+        MouseArea {
+            anchors.fill: parent
+            preventStealing: true
+        }
+        Column {
+            anchors.centerIn: parent
+            spacing: 14
+            BusyIndicator {
+                width: 52; height: 52
+                running: page.importing
+                anchors.horizontalCenter: parent.horizontalCenter
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "正在导入书源…"
+                color: "#FFFFFF"
+                font.pixelSize: 14
+            }
         }
     }
 

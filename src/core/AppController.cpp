@@ -17,6 +17,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -25,8 +27,10 @@
 #include <QSettings>
 #include <QTimer>
 #include <QUrl>
+#include <QtConcurrent>
 
 #include <algorithm>
+#include <exception>
 
 // ---------------------------------------------------------------------------
 // 模型
@@ -231,6 +235,52 @@ void SourceListModel::setSources(const QVector<BookSource> &sources)
     beginResetModel();
     m_sources = sources;
     endResetModel();
+    emit countChanged();
+}
+
+void SourceListModel::mergeSources(const QVector<BookSource> &sources)
+{
+    if (sources.isEmpty())
+        return;
+
+    QHash<QString, int> indexByUrl;
+    indexByUrl.reserve(m_sources.size() + sources.size());
+    for (int i = 0; i < m_sources.size(); ++i) {
+        const QString key = m_sources.at(i).url();
+        if (!indexByUrl.contains(key))
+            indexByUrl.insert(key, i);
+    }
+
+    QVector<BookSource> additions;
+    additions.reserve(sources.size());
+    const int existingCount = m_sources.size();
+    for (const BookSource &in : sources) {
+        QHash<QString, int>::iterator it = indexByUrl.find(in.url());
+        if (it != indexByUrl.end()) {
+            const int pos = it.value();
+            if (pos < existingCount) {
+                m_sources[pos].raw = in.raw;
+                const QModelIndex changed = index(pos, 0);
+                emit dataChanged(changed, changed);
+            } else {
+                additions[pos - existingCount].raw = in.raw;
+            }
+        } else {
+            const int pos = existingCount + additions.size();
+            additions.append(in);
+            indexByUrl.insert(in.url(), pos);
+        }
+    }
+
+    if (additions.isEmpty())
+        return;
+    const int first = m_sources.size();
+    const int last = first + additions.size() - 1;
+    beginInsertRows(QModelIndex(), first, last);
+    for (const BookSource &source : additions)
+        m_sources.append(source);
+    endInsertRows();
+    emit countChanged();
 }
 
 QVariantMap SourceListModel::get(int row) const
@@ -283,6 +333,51 @@ void AppController::setBusy(bool busy)
         return;
     m_busy = busy;
     emit busyChanged();
+}
+
+void AppController::invalidateBookRequests()
+{
+    ++m_bookGeneration;
+    // 旧书预取同样不能继续污染新书；主目录 / 主正文由 m_bookGeneration 保护。
+    ++m_prefetchToken;
+    m_prefetchQueue.clear();
+    m_prefetchBookUrl.clear();
+}
+
+bool AppController::isBookRequestCurrent(int bookGeneration, const QString &bookUrl,
+                                         const QString &origin) const
+{
+    return bookGeneration == m_bookGeneration
+        && m_currentBook.url == bookUrl
+        && m_currentBook.origin == origin;
+}
+
+bool AppController::isChapterRequestCurrent(int bookGeneration, const QString &bookUrl,
+                                            const QString &origin, const QString &chapterUrl,
+                                            int chapterIndex) const
+{
+    if (!isBookRequestCurrent(bookGeneration, bookUrl, origin))
+        return false;
+    if (m_currentChapterIndex != chapterIndex)
+        return false;
+    if (chapterIndex < 0 || chapterIndex >= m_chaptersList.size())
+        return false;
+    return m_chaptersList.at(chapterIndex).url == chapterUrl;
+}
+
+void AppController::finishBookRequest(int bookGeneration)
+{
+    // 失效回调不能替新世代收尾；setBusy 只接受最新世代的请求。
+    if (bookGeneration == m_bookGeneration)
+        setBusy(false);
+}
+
+void AppController::finishChapterRequest(int bookGeneration, const QString &bookUrl,
+                                         const QString &origin, const QString &chapterUrl,
+                                         int chapterIndex)
+{
+    if (isChapterRequestCurrent(bookGeneration, bookUrl, origin, chapterUrl, chapterIndex))
+        setBusy(false);
 }
 
 void AppController::setFontSize(int size)
@@ -654,13 +749,7 @@ void AppController::importBookFromUrl(const QString &url)
 
 void AppController::importSourcesFromFile(const QString &path)
 {
-    const QString file = localPath(path);
-    QFile f(file);
-    if (!f.open(QIODevice::ReadOnly)) {
-        setStatus(QStringLiteral("书源文件读取失败"));
-        return;
-    }
-    importSourcesFromText(QString::fromUtf8(f.readAll()));
+    scheduleSourceImportFile(localPath(path));
 }
 
 void AppController::checkIncomingBook()
@@ -704,34 +793,126 @@ void AppController::importSourcesFromUrl(const QString &url)
     if (!target.contains(QStringLiteral("://")))
         target.prepend(QStringLiteral("https://"));
     const QPointer<AppController> self(this);
+    beginSourceImport();
     setStatus(QStringLiteral("正在下载书源…"));
-    setBusy(true);
     HttpClient::instance()->requestAsync(
         HttpClient::parseSpec(target),
         [self](const QByteArray &data, const QString &error, int status) {
             if (self.isNull())
                 return;
-            self->setBusy(false);
             if (!error.isEmpty() || status < 200 || status >= 300) {
-                self->setStatus(QStringLiteral("书源下载失败：") +
-                                (error.isEmpty() ? QString::number(status) : error));
+                self->completeSourceImport(QStringLiteral("书源下载失败：") +
+                                           (error.isEmpty() ? QString::number(status) : error));
                 return;
             }
-            self->importSourcesFromText(QString::fromUtf8(data));
+            self->scheduleSourceImportTextStarted(QString::fromUtf8(data));
         }, 60000);
 }
 
 void AppController::importSourcesFromText(const QString &text)
 {
-    QString err;
-    const QVector<BookSource> list = BookSourceManager::parse(text, &err);
-    if (list.isEmpty()) {
-        setStatus(QStringLiteral("未识别到书源：") + err);
+    scheduleSourceImportText(text);
+}
+
+namespace {
+struct SourceImportResult {
+    QVector<BookSource> sources;
+    QString error;
+    QString failureMessage;
+};
+
+SourceImportResult parseSourceImportText(const QString &text)
+{
+    SourceImportResult result;
+    try {
+        result.sources = BookSourceManager::parse(text, &result.error);
+    } catch (const std::exception &e) {
+        result.failureMessage = QStringLiteral("书源导入失败：")
+                + QString::fromUtf8(e.what());
+    } catch (...) {
+        result.failureMessage = QStringLiteral("书源导入失败");
+    }
+    return result;
+}
+} // namespace
+
+void AppController::scheduleSourceImportText(const QString &text)
+{
+    beginSourceImport();
+    scheduleSourceImportTextStarted(text);
+}
+
+void AppController::scheduleSourceImportTextStarted(const QString &text)
+{
+    QFutureWatcher<SourceImportResult> *watcher = new QFutureWatcher<SourceImportResult>(this);
+    connect(watcher, &QFutureWatcher<SourceImportResult>::finished, this, [this, watcher]() {
+        const SourceImportResult result = watcher->result();
+        watcher->deleteLater();
+        finishSourceImport(result.sources, result.error, result.failureMessage);
+    }, Qt::QueuedConnection);
+    const QString snapshot = text;
+    watcher->setFuture(QtConcurrent::run([snapshot]() { return parseSourceImportText(snapshot); }));
+}
+
+void AppController::scheduleSourceImportFile(const QString &file)
+{
+    beginSourceImport();
+    QFutureWatcher<SourceImportResult> *watcher = new QFutureWatcher<SourceImportResult>(this);
+    connect(watcher, &QFutureWatcher<SourceImportResult>::finished, this, [this, watcher]() {
+        const SourceImportResult result = watcher->result();
+        watcher->deleteLater();
+        finishSourceImport(result.sources, result.error, result.failureMessage);
+    }, Qt::QueuedConnection);
+    const QString path = file;
+    watcher->setFuture(QtConcurrent::run([path]() {
+        SourceImportResult result;
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            result.failureMessage = QStringLiteral("书源文件读取失败");
+            return result;
+        }
+        const QByteArray bytes = f.readAll();
+        f.close();
+        return parseSourceImportText(QString::fromUtf8(bytes));
+    }));
+}
+
+void AppController::beginSourceImport()
+{
+    if (m_sourceImportPending == 0 && !m_busy) {
+        m_sourceImportOwnsBusy = true;
+        setBusy(true);
+    }
+    ++m_sourceImportPending;
+    setStatus(QStringLiteral("正在导入书源…"));
+}
+
+void AppController::finishSourceImport(const QVector<BookSource> &list, const QString &error,
+                                       const QString &failureMessage)
+{
+    if (!failureMessage.isEmpty()) {
+        completeSourceImport(failureMessage);
         return;
     }
+    if (list.isEmpty()) {
+        completeSourceImport(QStringLiteral("未识别到书源：") + error);
+        return;
+    }
+    // 解析已在 worker；真正修改共享书源只在 UI 线程，通过 Qt::QueuedConnection 排队。
     JsonStore::instance()->addSources(list);
-    refreshSources();
-    setStatus(QStringLiteral("已导入 %1 个书源").arg(list.size()));
+    m_sources.mergeSources(list);   // 批量更新 + 插入，不整表 reset
+    refreshExploreSources();
+    completeSourceImport(QStringLiteral("已导入 %1 个书源").arg(list.size()));
+}
+
+void AppController::completeSourceImport(const QString &status)
+{
+    m_sourceImportPending = qMax(0, m_sourceImportPending - 1);
+    if (m_sourceImportPending == 0 && m_sourceImportOwnsBusy) {
+        m_sourceImportOwnsBusy = false;
+        setBusy(false);   // 先恢复 busy，再发布最终状态
+    }
+    setStatus(status);
 }
 
 void AppController::exportSources(const QString &path)
@@ -1235,11 +1416,22 @@ bool AppController::saveBookInfo(const QString &url, const QVariantMap &fields)
 void AppController::deleteBook(const QString &url)
 {
     QDir(Settings::cacheDir(cacheKey(url))).removeRecursively();
+    const bool leavingCurrentBook = (m_currentBook.url == url);
     JsonStore::instance()->removeBook(url);
-    if (m_currentBook.url == url) {
+    if (leavingCurrentBook) {
+        invalidateBookRequests();
         m_currentBook = Book();
+        m_currentBookName.clear();
         m_chaptersList.clear();
         m_chapters.setChapters(m_chaptersList);
+        m_currentChapterIndex = -1;
+        m_currentChapterTitle.clear();
+        m_currentContent.clear();
+        m_rawContent.clear();
+        m_progress = 0;
+        // 失效的旧请求已无权收尾；离开当前书籍时由当前世代清掉 busy。
+        finishBookRequest(m_bookGeneration);
+        emit readerChanged();
     }
     refreshShelf();
     setStatus(QStringLiteral("已删除书籍"));
@@ -2105,8 +2297,10 @@ void AppController::searchForChangeSource()
 
 void AppController::changeSource(int row)
 {
+    invalidateBookRequests();
     if (row < 0 || row >= m_searchBooks.size()) {
         setStatus(QStringLiteral("换源失败：无效的候选"));
+        finishBookRequest(m_bookGeneration);
         return;
     }
     Book src = m_searchBooks.at(row);
@@ -2120,13 +2314,14 @@ void AppController::changeSource(int row)
     src.durChapterTime = QDateTime::currentMSecsSinceEpoch();
     src.inShelf = true;
     const QString oldUrl = m_currentBook.url;
+    // 换源在入口已推进世代；随后 openBookInternal 复用这一次失效。
     JsonStore::instance()->upsertBook(src);
     if (!oldUrl.isEmpty() && oldUrl != src.url)
         JsonStore::instance()->removeBook(oldUrl);
     refreshShelf();
     m_changeSourceMode = false;
     setStatus(QStringLiteral("已换源：%1").arg(src.originName));
-    openBook(src.url, src.origin);
+    openBookInternal(src.url, src.origin, false);
 }
 
 void AppController::startSearch(const QString &key, bool trackHistory)
@@ -2138,6 +2333,10 @@ void AppController::startSearch(const QString &key, bool trackHistory)
         JsonStore::instance()->addSearchHistory(word);
         emit searchHistoryChanged();
     }
+    // 新一代搜索：上一轮仍在飞的请求回调直接丢弃，避免旧结果污染新列表。
+    ++m_searchGeneration;
+    m_searchQueue.clear();
+    m_searchWord = word;
     m_searchBooks.clear();
     m_search.setBooks(m_searchBooks);
     setBusy(true);
@@ -2148,8 +2347,32 @@ void AppController::startSearch(const QString &key, bool trackHistory)
     for (const BookSource &s : all) {
         if (!s.enabled() || s.searchUrl().isEmpty() || s.type() != 0)
             continue;
+        m_searchQueue.append(s);
+    }
+    if (m_searchQueue.isEmpty()) {
+        setBusy(false);
+        setStatus(QStringLiteral("没有可用于搜索的文本书源"));
+        return;
+    }
+    // 先返回让搜索页 / 换源弹窗完成一帧渲染，再分批准备请求。
+    // 原实现在这里同步遍历全部书源并执行 fillTemplate（可能创建 QJSEngine 跑 JS），
+    // 书源多时点「换源」要卡好几秒弹窗才出来。
+    const int gen = m_searchGeneration;
+    QTimer::singleShot(0, this, [this, gen] {
+        if (gen == m_searchGeneration)
+            searchNextSource();
+    });
+}
+
+void AppController::searchNextSource()
+{
+    // 每帧只处理少量书源：单个搜索规则可能执行 JS，连续几百个会长时间占用 UI 线程。
+    const int kBatch = 4;
+    int issued = 0;
+    while (!m_searchQueue.isEmpty() && issued < kBatch) {
+        const BookSource s = m_searchQueue.takeFirst();
         RuleEngine::Context ctx;
-        ctx.vars.insert(QStringLiteral("searchKey"), word);
+        ctx.vars.insert(QStringLiteral("searchKey"), m_searchWord);
         ctx.vars.insert(QStringLiteral("page"), 1);
         ctx.source = s.raw;
         ctx.baseUrl = s.url();
@@ -2165,24 +2388,34 @@ void AppController::startSearch(const QString &key, bool trackHistory)
         RequestSpec spec = HttpClient::parseSpec(resolved, HttpClient::headersFromJson(s.header()));
         spec.body = RuleEngine::fillTemplate(QString::fromUtf8(spec.body), ctx).toUtf8();
         ++m_pendingSearches;
+        ++issued;
         QPointer<AppController> self(this);
         const BookSource source = s;
-        HttpClient::instance()->requestAsync(spec, [self, word, source](
+        const QString word = m_searchWord;
+        const int gen = m_searchGeneration;
+        HttpClient::instance()->requestAsync(spec, [self, word, source, gen](
                 const QByteArray &data, const QString &error, int status) {
-            if (!self)
+            if (!self || gen != self->m_searchGeneration)
                 return;
             if (error.isEmpty() && status >= 200 && status < 300)
                 self->parseRemoteSearch(word, source, QString::fromUtf8(data));
             self->m_pendingSearches = qMax(0, self->m_pendingSearches - 1);
-            if (self->m_pendingSearches == 0) {
+            if (self->m_pendingSearches == 0 && self->m_searchQueue.isEmpty()) {
                 self->setBusy(false);
                 self->setStatus(QStringLiteral("搜索完成，找到 %1 本").arg(self->m_searchBooks.size()));
             }
         });
     }
-    if (m_pendingSearches == 0) {
+    if (!m_searchQueue.isEmpty()) {
+        const int gen = m_searchGeneration;
+        QTimer::singleShot(0, this, [this, gen] {
+            if (gen == m_searchGeneration)
+                searchNextSource();
+        });
+    } else if (m_pendingSearches == 0) {
+        // 极端情况：所有请求都同步失败，没有回调再触发收尾。
         setBusy(false);
-        setStatus(QStringLiteral("没有可用于搜索的文本书源"));
+        setStatus(QStringLiteral("搜索完成，找到 %1 本").arg(m_searchBooks.size()));
     }
 }
 
@@ -2545,6 +2778,16 @@ void AppController::openShelfBook(int row)
 
 void AppController::openBook(const QString &url, const QString &origin)
 {
+    openBookInternal(url, origin, true);
+}
+
+void AppController::openBookInternal(const QString &url, const QString &origin,
+                                     bool invalidateRequests)
+{
+    if (invalidateRequests)
+        invalidateBookRequests();
+    const int bookGeneration = m_bookGeneration;
+
     Book book;
     if (Book *p = JsonStore::instance()->findBook(url)) {
         book = *p;
@@ -2560,6 +2803,7 @@ void AppController::openBook(const QString &url, const QString &origin)
     }
     if (book.url.isEmpty()) {
         setStatus(QStringLiteral("未找到该书籍"));
+        finishBookRequest(bookGeneration);
         return;
     }
     if (!origin.isEmpty())
@@ -2577,6 +2821,10 @@ void AppController::openBook(const QString &url, const QString &origin)
     m_currentBookName = book.name;
     m_currentChapterIndex = -1;
     m_currentChapterTitle.clear();
+    m_currentContent.clear();
+    m_rawContent.clear();
+    m_chaptersList.clear();
+    m_chapters.setChapters(m_chaptersList);
     m_progress = 0;
     emit readerChanged();
     emit openReaderRequested();
@@ -2594,7 +2842,11 @@ void AppController::openBook(const QString &url, const QString &origin)
             JsonStore::instance()->saveBooks();
             refreshShelf();
         }
-        loadChapter(book.durChapterIndex);
+        if (m_chaptersList.isEmpty()) {
+            finishBookRequest(bookGeneration);
+        } else {
+            loadChapter(qBound(0, book.durChapterIndex, int(m_chaptersList.size()) - 1));
+        }
         return;
     }
 
@@ -2604,6 +2856,7 @@ void AppController::openBook(const QString &url, const QString &origin)
     }
     if (source.url().isEmpty()) {
         setStatus(QStringLiteral("找不到对应书源：%1").arg(book.origin));
+        finishBookRequest(bookGeneration);
         return;
     }
     const QString raw = book.tocUrl.isEmpty() ? book.url : book.tocUrl;
@@ -2627,12 +2880,16 @@ void AppController::openBook(const QString &url, const QString &origin)
         setStatus(QStringLiteral("加载目录中…"));
     }
     QPointer<AppController> self(this);
-    HttpClient::instance()->requestAsync(spec, [self, book](const QByteArray &data,
+    // 请求捕获世代 + 书籍 + 书源；任何更新 / 换源 / 离开都会让旧回调失效。
+    HttpClient::instance()->requestAsync(spec, [self, book, bookGeneration](const QByteArray &data,
             const QString &error, int status) {
         if (!self)
             return;
-        self->setBusy(false);
+        if (!self->isBookRequestCurrent(bookGeneration, book.url, book.origin))
+            return;   // 失效请求不得写目录、正文、当前章节或 busy
+
         if (!error.isEmpty() || status < 200 || status >= 300) {
+            self->finishBookRequest(bookGeneration);
             // 已经用缓存目录进入正文时，后台刷新失败静默处理，不打扰阅读
             if (!self->m_chaptersList.isEmpty())
                 return;
@@ -2648,12 +2905,15 @@ void AppController::openBook(const QString &url, const QString &origin)
             }
             return;
         }
-        self->parseToc(book, data);
+        self->parseToc(book, data, bookGeneration);
     });
 }
 
-void AppController::parseToc(const Book &book, const QByteArray &data)
+void AppController::parseToc(const Book &book, const QByteArray &data, int bookGeneration)
 {
+    if (!isBookRequestCurrent(bookGeneration, book.url, book.origin))
+        return;   // 旧书源 / 旧书籍响应：不得覆盖当前书目录
+
     BookSource source;
     for (const BookSource &s : JsonStore::instance()->sources()) {
         if (s.url() == book.origin) { source = s; break; }
@@ -2667,8 +2927,11 @@ void AppController::parseToc(const Book &book, const QByteArray &data)
     const QVariantMap rules = source.rule(QStringLiteral("Toc"));
     const QVariantList items = RuleEngine::evalElements(
         rules.value(QStringLiteral("chapterList")).toString(), ctx);
+    if (!isBookRequestCurrent(bookGeneration, book.url, book.origin))
+        return;
     if (items.isEmpty()) {
         setStatus(QStringLiteral("目录规则没有解析出章节"));
+        finishBookRequest(bookGeneration);
         return;
     }
     // 已有缓存目录时（后台静默刷新），不弹「目录共 N 章」打扰阅读
@@ -2691,6 +2954,9 @@ void AppController::parseToc(const Book &book, const QByteArray &data)
                                      items.at(i), ctx) == QStringLiteral("true");
         chapters << c;
     }
+    // 规则求值期间若已换书 / 换源 / 离开，旧结果不能再提交。
+    if (!isBookRequestCurrent(bookGeneration, book.url, book.origin))
+        return;
     m_chaptersList = chapters;
     m_chapters.setChapters(chapters);
     saveCachedToc(book, chapters);
@@ -2714,6 +2980,11 @@ void AppController::loadChapter(int index)
     if (index < 0 || index >= m_chaptersList.size())
         return;
     const Chapter c = m_chaptersList.at(index);
+    const int bookGeneration = m_bookGeneration;
+    const QString bookUrl = m_currentBook.url;
+    const QString origin = m_currentBook.origin;
+    const QString chapterUrl = c.url;
+    const int chapterIndex = index;
     m_currentChapterIndex = index;
     m_currentChapterTitle = c.title;
     m_currentContent.clear();
@@ -2735,6 +3006,7 @@ void AppController::loadChapter(int index)
             LocalBook::readText(m_currentBook.url, m_currentBook.charset), c);
         m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
         emit readerChanged();
+        finishBookRequest(bookGeneration);
         return;
     }
     m_rawContent = loadCachedContent(c);
@@ -2742,6 +3014,7 @@ void AppController::loadChapter(int index)
         m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
         emit readerChanged();
         prefetchChapters(index, 3);
+        finishBookRequest(bookGeneration); // harmless no-op unless busy was left by invalidated requests
         return;
     }
     BookSource source;
@@ -2750,50 +3023,69 @@ void AppController::loadChapter(int index)
     }
     if (source.url().isEmpty()) {
         setStatus(QStringLiteral("找不到对应书源"));
+        finishChapterRequest(bookGeneration, bookUrl, origin, chapterUrl, chapterIndex);
         return;
     }
     const QString filled = RuleEngine::fillTemplate(c.url.isEmpty() ? c.baseUrl : c.url,
                                                     RuleEngine::Context());
     // 章节页相对 URL 兜底：基于书籍 URL 解析（legado 行为）
-    QString chapterUrl = filled.trimmed();
-    if (!chapterUrl.isEmpty()
-        && !chapterUrl.startsWith(QStringLiteral("@js"))
-        && !chapterUrl.startsWith(QStringLiteral("{{"))
-        && !chapterUrl.startsWith(QStringLiteral("data:"))
-        && !chapterUrl.contains(QStringLiteral("://"))) {
-        chapterUrl = HttpClient::absoluteUrl(m_currentBook.url, chapterUrl);
+    QString requestUrl = filled.trimmed();
+    if (!requestUrl.isEmpty()
+        && !requestUrl.startsWith(QStringLiteral("@js"))
+        && !requestUrl.startsWith(QStringLiteral("{{"))
+        && !requestUrl.startsWith(QStringLiteral("data:"))
+        && !requestUrl.contains(QStringLiteral("://"))) {
+        requestUrl = HttpClient::absoluteUrl(m_currentBook.url, requestUrl);
     }
-    RequestSpec spec = HttpClient::parseSpec(chapterUrl, HttpClient::headersFromJson(source.header()));
+    RequestSpec spec = HttpClient::parseSpec(requestUrl, HttpClient::headersFromJson(source.header()));
     setBusy(true);
     QPointer<AppController> self(this);
     const Book bk = m_currentBook;
-    HttpClient::instance()->requestAsync(spec, [self, bk, c](const QByteArray &data,
+    HttpClient::instance()->requestAsync(spec, [self, bk, c, bookGeneration, chapterIndex,
+                                               chapterUrl](const QByteArray &data,
             const QString &error, int status) {
         if (!self)
             return;
-        self->setBusy(false);
+        // 正文必须仍属于同一本书 + 同一书源 + 同一章节 + 同一世代。
+        if (!self->isChapterRequestCurrent(bookGeneration, bk.url, bk.origin,
+                                           chapterUrl, chapterIndex))
+            return;   // 失效响应不得写正文 / 章节 / busy / status
         if (!error.isEmpty() || status < 200 || status >= 300) {
             self->setStatus(QStringLiteral("正文加载失败：") + error);
+            self->finishChapterRequest(bookGeneration, bk.url, bk.origin,
+                                       chapterUrl, chapterIndex);
             return;
         }
-        self->parseRemoteContent(bk, c, data);
+        self->parseRemoteContent(bk, c, data, bookGeneration, chapterIndex);
     });
 }
 
 void AppController::parseRemoteContent(const Book &book, const Chapter &chapter,
-                                       const QByteArray &data)
+                                       const QByteArray &data, int bookGeneration,
+                                       int chapterIndex)
 {
+    // 目录回调只负责把当前请求送到这里；此处再次核对，防止直接 / 迟到的旧响应提交。
+    if (!isChapterRequestCurrent(bookGeneration, book.url, book.origin,
+                                 chapter.url, chapterIndex))
+        return;
+
     BookSource source;
     for (const BookSource &s : JsonStore::instance()->sources()) {
         if (s.url() == book.origin) { source = s; break; }
     }
+    // 提取 / 规则求值期间若已换书 / 换源 / 换章，旧正文不能写入。
+    const QString rawContent = extractContent(source, book, chapter, data);
+    if (!isChapterRequestCurrent(bookGeneration, book.url, book.origin,
+                                 chapter.url, chapterIndex))
+        return;
     // 缓存保存净化前的正文，替换规则变更后无需清缓存即可重算。
-    m_rawContent = extractContent(source, book, chapter, data);
+    m_rawContent = rawContent;
     saveCachedContent(chapter, m_rawContent);
     m_currentContent = applyContentRules(m_rawContent, book.origin);
     emit readerChanged();
     // 正文章节显示后，后台预取后续几章，翻章时可直接读缓存
-    prefetchChapters(m_currentChapterIndex, 3);
+    prefetchChapters(chapterIndex, 3);
+    finishChapterRequest(bookGeneration, book.url, book.origin, chapter.url, chapterIndex);
 }
 
 void AppController::prefetchChapters(int fromIndex, int count)

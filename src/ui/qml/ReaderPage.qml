@@ -232,6 +232,18 @@ Page {
 
     function showGuide() { guideVisible = true; menuVisible = false; menuSheet = 0 }
     function dismissGuide() { guideVisible = false; rc.guideShown = true }
+
+    // Android 返回键：先关掉当前打开的面板/弹窗，都没有时才交回 Main 回书架。
+    function handleBack() {
+        if (guideVisible) { dismissGuide(); return true }
+        if (changeSourceDialog.visible) { changeSourceDialog.close(); return true }
+        if (searchPopup.visible) { searchPopup.close(); return true }
+        if (moreMenu.visible) { moreMenu.close(); return true }
+        if (zoneActionMenu.visible) { zoneActionMenu.close(); return true }
+        if (menuSheet !== 0) { menuSheet = 0; return true }
+        if (menuVisible) { menuVisible = false; return true }
+        return false
+    }
     // 引导层点击即执行真实动作，与正文九宫格完全一致
     function guideAction(a) {
         dismissGuide()
@@ -689,20 +701,25 @@ Page {
 
     function qBound2(lo, v, hi) { return Math.max(lo, Math.min(hi, v)) }
 
-    // 键盘翻页（桌面端；对应 legado PageKey）
+    // 键盘翻页（桌面端；对应 legado PageKey）。Back / Esc 返回键统一由
+    // Main.handleAndroidBack 在 key release 阶段分发，避免同一次按键处理两次。
     Keys.onPressed: {
         if (page.guideVisible) {
-            // 引导显示时拦截翻页：Back / Esc 关闭
-            if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back
-                || event.key === Qt.Key_Backspace)
+            // 引导显示时拦截翻页；Android Back / Esc 留给统一返回链路关闭引导。
+            if (event.key === Qt.Key_Backspace
+                || (event.key === Qt.Key_Escape && Qt.platform.os !== "android")) {
                 page.dismissGuide()
-            event.accepted = true
+                event.accepted = true
+            } else if (event.key !== Qt.Key_Back && event.key !== Qt.Key_Escape) {
+                event.accepted = true
+            }
             return
         }
         if (event.key === Qt.Key_Right || event.key === Qt.Key_PageDown
             || event.key === Qt.Key_Space) page.turnNext()
         else if (event.key === Qt.Key_Left || event.key === Qt.Key_PageUp) page.turnPrev()
-        else if (event.key === Qt.Key_Escape && page.menuVisible) page.toggleMenu()
+        else if (event.key === Qt.Key_Escape && Qt.platform.os !== "android"
+                 && page.menuVisible) page.toggleMenu()
         else if (event.key === Qt.Key_F11 && nav && nav.toggleWindowFullScreen) nav.toggleWindowFullScreen()
         else if (event.key === Qt.Key_Menu) page.toggleMenu()
     }
@@ -891,8 +908,10 @@ Page {
                         anchors.fill: parent
                         onClicked: {
                             page.menuVisible = false
-                            app.searchForChangeSource()
+                            // 先弹窗再搜索：搜索请求的准备已改为分帧执行，
+                            // 弹窗立即出现，不会像以前那样卡住几秒。
                             changeSourceDialog.open()
+                            app.searchForChangeSource()
                         }
                     }
                 }

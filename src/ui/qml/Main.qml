@@ -12,7 +12,13 @@ ApplicationWindow {
     minimumWidth: 360
     minimumHeight: 520
     title: "福瑞阅读 FuruiReader"
-    color: uiPalette.bg
+    // 窗口底色：只剩底部手势条 / 横屏挖孔侧条会透出这一层
+    // （顶部状态栏与挖孔条由下面的 topSafeBand 自绘）。
+    // 阅读页跟随阅读主题；移动端普通页对齐底部 Tab 栏的 surface，避免手势条处
+    // 出现一条灰边；桌面端仍是页面底色。
+    color: shell.readerMode
+           ? app.readConfig.bgColor
+           : (platform.isMobile ? uiPalette.surface : uiPalette.bg)
 
     // 桌面端去系统边框；Android 保留系统窗口与状态栏。
     flags: platform.framelessSupported ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
@@ -88,6 +94,48 @@ ApplicationWindow {
     function openToc() { stack.push(tocComp) }
     function back() { if (stack.depth > 1) stack.pop(); else home() }
 
+    // Android 返回键（含全面屏手势的左/右滑返回）：阅读页直接回书架，
+    // 其他页面逐级出栈；已在根页面返回 false，交回系统默认关闭流程。
+    // 之前没有拦截，阅读中左滑会被系统当成返回 → 直接退出应用。
+    property double androidBackAt: 0
+    property bool androidBackHandled: false
+
+    function handleAndroidBack() {
+        // Android 同一次返回会同时触发 Keys.onReleased 与 onClosing；
+        // 150ms 内复用第一次结果，不能让同一次按键退两级 / 关两个弹窗。
+        const now = Date.now()
+        if (now - androidBackAt < 150)
+            return androidBackHandled
+        androidBackAt = now
+
+        const item = stack.currentItem
+        // 页面自己先处理（关闭菜单/弹窗/引导等）。
+        if (item && item.handleBack && item.handleBack()) {
+            androidBackHandled = true
+            return true
+        }
+        if (item && item.pageName === "reader") {
+            home()
+            androidBackHandled = true
+            return true
+        }
+        if (stack.depth > 1) {
+            stack.pop()
+            androidBackHandled = true
+            return true
+        }
+        androidBackHandled = false
+        return false
+    }
+
+    // Android 返回键兜底拦截点（不依赖焦点链；与 Keys 通道去重）。
+    onClosing: function(close) {
+        if (Qt.platform.os !== "android")
+            return
+        if (handleAndroidBack())
+            close.accepted = false
+    }
+
     Component { id: shelfComp; BookshelfPage { nav: shell } }
     Component { id: exploreComp; ExplorePage { nav: shell } }
     Component { id: exploreBooksComp; ExploreBooksPage { nav: shell } }
@@ -107,9 +155,34 @@ ApplicationWindow {
     Component { id: tocComp; TocPage { nav: shell } }
     Component { id: readerComp; ReaderPage { nav: shell } }
 
+    // 顶部状态栏 / 挖孔条的底色：Android 状态栏已设为透明，Qt 会把内容区
+    // 让到状态栏下方，这里用负 topMargin 反向延伸，让挖孔那条也由 App 自己画。
+    Rectangle {
+        id: topSafeBand
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.topMargin: -platform.osSafeTop
+        height: platform.osSafeTop
+        visible: height > 0.5
+        color: shell.readerMode
+               ? app.readConfig.bgColor
+               : (platform.isMobile ? uiPalette.primary : uiPalette.bg)
+    }
+
     ColumnLayout {
+        id: shellRoot
         anchors.fill: parent
         spacing: 0
+        // 返回键兜底：焦点在页面子控件时事件沿父链冒泡到这里（onClosing 之外的
+        // 第二道保险，部分 ROM 上返回键不会走窗口关闭流程）。
+        Keys.onReleased: function(event) {
+            if (Qt.platform.os === "android"
+                && (event.key === Qt.Key_Back || event.key === Qt.Key_Escape)) {
+                if (shell.handleAndroidBack())
+                    event.accepted = true
+            }
+        }
 
         TitleBar {
             id: titleBar
@@ -150,7 +223,10 @@ ApplicationWindow {
                         spacing: 8
                         Image {
                             source: "qrc:/icons/app.png"
-                            width: 28; height: 28
+                            // 同上：RowLayout 里 width/height 不生效，原图 256x256
+                            // 会把侧栏头部撑爆、导航项被挤到下面。
+                            Layout.preferredWidth: 28
+                            Layout.preferredHeight: 28
                             fillMode: Image.PreserveAspectFit
                             mipmap: true
                         }
@@ -317,9 +393,20 @@ ApplicationWindow {
     ResizeHandle { win: shell; edges: 9; anchors.left: parent.left; anchors.bottom: parent.bottom; width: 10; height: 10; z: 6 }
     ResizeHandle { win: shell; edges: 12; anchors.right: parent.right; anchors.bottom: parent.bottom; width: 10; height: 10; z: 6 }
 
+    // 窗口安全区随尺寸/旋转/系统栏变化重算；启动时系统上报可能稍晚，补一次延时刷新。
+    onWidthChanged: platform.refreshInsets(shell)
+    onHeightChanged: platform.refreshInsets(shell)
+    Timer {
+        interval: 800
+        running: platform.isMobile
+        repeat: false
+        onTriggered: platform.refreshInsets(shell)
+    }
+
     Component.onCompleted: {
         if (stack.depth === 0)
             stack.push(shelfComp)
         app.checkIncomingBook()
+        platform.refreshInsets(shell)
     }
 }

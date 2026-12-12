@@ -1,5 +1,6 @@
 #pragma once
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QQuickWindow>
 
@@ -11,7 +12,12 @@ class PlatformAdapter : public QObject {
     Q_PROPERTY(QString titleBarStyle READ titleBarStyle CONSTANT)
     Q_PROPERTY(QString platformName READ platformName CONSTANT)
     Q_PROPERTY(QString dataDir READ dataDir CONSTANT)
-    Q_PROPERTY(int batteryLevel READ batteryLevel NOTIFY batteryChanged)public:
+    Q_PROPERTY(int batteryLevel READ batteryLevel NOTIFY batteryChanged)
+    // Qt 已为状态栏/挖孔让出的顶部高度（Android 状态栏透明后，窗口级背景要
+    // 反向延伸这么多才能盖住挖孔条）。桌面恒为 0。
+    Q_PROPERTY(qreal osSafeTop READ osSafeTop NOTIFY insetsChanged)
+
+public:
     explicit PlatformAdapter(QObject *parent = nullptr);
 
     bool isMobile() const;
@@ -20,6 +26,10 @@ class PlatformAdapter : public QObject {
     QString platformName() const;
     QString dataDir() const;
     int batteryLevel() const;
+    qreal osSafeTop() const { return m_osSafeTop; }
+
+    // 窗口尺寸/旋转/安全区变化时重算顶部安全区（QML 在启动和尺寸变化时调用）
+    Q_INVOKABLE void refreshInsets(QQuickWindow *window);
 
     Q_INVOKABLE QString toFileUrl(const QString &path) const;
     Q_INVOKABLE QString localPath(const QString &url) const;
@@ -44,5 +54,10 @@ class PlatformAdapter : public QObject {
 
 signals:
     void batteryChanged();
+    void insetsChanged();
     void feedbackResult(bool ok, const QString &message);
+
+private:
+    qreal m_osSafeTop = 0;
+    QPointer<QQuickWindow> m_insetWindow;
 };

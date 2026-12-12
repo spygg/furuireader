@@ -15,3 +15,6 @@ endif()
 
 project(FuruiReaderRoot LANGUAGES CXX)
 add_subdirectory(src)
+if(FURUI_BUILD_TESTS)
+    enable_testing()
+endif()

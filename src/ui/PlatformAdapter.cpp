@@ -188,6 +188,33 @@ void PlatformAdapter::setStatusBarColor(const QString &color)
 #endif
 }
 
+void PlatformAdapter::refreshInsets(QQuickWindow *window)
+{
+    if (!window)
+        return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    // ApplicationWindow 会把窗口 safeAreaMargins 折进 contentItem 的 padding：
+    // 内容区从状态栏下方开始，而窗口本身仍铺满整屏。窗口级背景要盖住状态栏
+    // 与挖孔条，必须知道 Qt 让出了多少（取负 margin 反向延伸）。
+    const qreal top = window->safeAreaMargins().top();
+    if (!qFuzzyCompare(top + 1.0, m_osSafeTop + 1.0)) {
+        m_osSafeTop = top;
+        emit insetsChanged();
+    }
+    // 旋转/分屏/系统栏显隐都会触发安全区变化，每个窗口只接一次。
+    if (window != m_insetWindow) {
+        m_insetWindow = window;
+        QPointer<QQuickWindow> guard(window);
+        QObject::connect(window, &QWindow::safeAreaMarginsChanged, this, [this, guard] {
+            if (guard)
+                refreshInsets(guard);
+        });
+    }
+#else
+    Q_UNUSED(window)
+#endif
+}
+
 int PlatformAdapter::batteryLevel() const
 {
 #if defined(Q_OS_WIN)

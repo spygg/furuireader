@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -134,17 +135,25 @@ QString JsonStore::sourcesJson() const
 
 void JsonStore::addSources(const QVector<BookSource> &list)
 {
+    // 批量导入：一次建立 URL 索引，O(existing + incoming) 而非逐源扫描；
+    // 内存只发一次提交，saveSources() 只执行一次。
+    QHash<QString, int> indexByUrl;
+    indexByUrl.reserve(m_sources.size() + list.size());
+    for (int i = 0; i < m_sources.size(); ++i) {
+        const QString key = m_sources.at(i).url();
+        if (!indexByUrl.contains(key))
+            indexByUrl.insert(key, i);
+    }
+    m_sources.reserve(m_sources.size() + list.size());
     for (const BookSource &in : list) {
-        bool found = false;
-        for (BookSource &s : m_sources) {
-            if (s.url() == in.url()) {
-                s.raw = in.raw;
-                found = true;
-                break;
-            }
-        }
-        if (!found)
+        QHash<QString, int>::iterator it = indexByUrl.find(in.url());
+        if (it != indexByUrl.end()) {
+            m_sources[it.value()].raw = in.raw;
+        } else {
+            const int pos = m_sources.size();
             m_sources.append(in);
+            indexByUrl.insert(in.url(), pos);
+        }
     }
     saveSources();
 }
