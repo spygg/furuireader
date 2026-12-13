@@ -114,25 +114,68 @@ add_library(FuruiCore STATIC ${CORE_FILES})
 target_include_directories(FuruiCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
 target_link_libraries(FuruiCore PUBLIC
     ${QT}::Core ${QT}::Gui ${QT}::Network ${QT}::Concurrent ${QT}::Qml)
-# EPUB 解析使用 Qt 自带的 QZipReader（Qt6 位于 QtCore 私有头文件；符号由 Qt6Core 导出）。
-if(QT_VERSION_MAJOR GREATER_EQUAL 6)
-    get_target_property(_furui_core_includes ${QT}::Core INTERFACE_INCLUDE_DIRECTORIES)
-    foreach(_inc IN LISTS _furui_core_includes)
-        if(_inc MATCHES "/include$")
-            target_include_directories(FuruiCore PRIVATE
-                "${_inc}/QtCore/${Qt6Core_VERSION}"
-                "${_inc}/QtCore/${Qt6Core_VERSION}/QtCore")
+# EPUB 解析使用 Qt 自带的 QZipReader（Qt6 在 QtCore 私有头、Qt5 在 QtGui 私有头；符号由该模块导出）。
+# 私有头根目录 <R> 的判定标准是「<R>/QtCore/private/qzipreader_p.h 存在」，两种布局各取不同 R：
+#   安装布局   _inc=<prefix>/include/QtCore    → R=<prefix>/include/QtCore/<ver>
+#   framework  _inc=<prefix>/lib/QtCore.framework/Headers → R=<inc>/<ver>   ← macOS
+# 注意要同时加 <R> 与 <R>/QtCore：qzipreader_p.h 里又 include 了 <QtCore/private/qglobal_p.h>。
+# 旧写法只认「INTERFACE_INCLUDE_DIRECTORIES 以 /include 结尾」，macOS 上是 .../QtCore.framework/Headers，
+# 匹配不到 → macOS job 编译时 'private/qzipreader_p.h' file not found（v0.2.7 发版失败的根因）。
+# CMake 组件名（Core/Gui）与头文件目录名（QtCore/QtGui）不同，别混用。
+set(_furui_zip_module Core)
+set(_furui_zip_dirname QtCore)
+if(QT_VERSION_MAJOR LESS 6)
+    set(_furui_zip_module Gui)
+    set(_furui_zip_dirname QtGui)
+endif()
+set(_furui_have_private FALSE)
+if(QT_VERSION_MAJOR GREATER_EQUAL 6 AND TARGET ${QT}::CorePrivate)
+    # Qt 官方导出的私有头目标：include 目录已含「<ver>」与「<ver>/QtCore」两层，直接信任它。
+    target_link_libraries(FuruiCore PRIVATE ${QT}::CorePrivate)
+    set(_furui_have_private TRUE)
+    message(STATUS "FuruiReader: 由 ${QT}::CorePrivate 提供 QZipReader 私有头")
+endif()
+
+set(_furui_qzip_root "")
+set(_furui_zip_ver "${${QT}${_furui_zip_module}_VERSION}")
+if(NOT _furui_zip_ver)
+    set(_furui_zip_ver "${QT_VERSION}")
+endif()
+get_target_property(_furui_zip_includes ${QT}::${_furui_zip_module} INTERFACE_INCLUDE_DIRECTORIES)
+if(_furui_zip_includes)
+    foreach(_inc IN LISTS _furui_zip_includes)
+        # 逐个候选根目录试「<R>/QtCore/private/qzipreader_p.h」，命中即停（不对布局做字符串假设）
+        foreach(_cand
+                "${_inc}/${_furui_zip_ver}"
+                "${_inc}/${_furui_zip_dirname}/${_furui_zip_ver}"
+                "${_inc}/Headers/${_furui_zip_ver}"                 # macOS: <inc>=X.framework
+                "${_inc}/Versions/A/Headers/${_furui_zip_ver}"      # macOS: 显式版本目录
+                "${_inc}/Versions/Current/Headers/${_furui_zip_ver}"
+                "${_inc}"
+                "${_inc}/${_furui_zip_ver}/${_furui_zip_dirname}")
+            if(EXISTS "${_cand}/${_furui_zip_dirname}/private/qzipreader_p.h")
+                set(_furui_qzip_root "${_cand}")
+                break()
+            endif()
+        endforeach()
+        if(_furui_qzip_root)
+            break()
         endif()
     endforeach()
-else()
-    get_target_property(_furui_gui_includes ${QT}::Gui INTERFACE_INCLUDE_DIRECTORIES)
-    foreach(_inc IN LISTS _furui_gui_includes)
-        if(_inc MATCHES "/include$")
-            target_include_directories(FuruiCore PRIVATE
-                "${_inc}/QtGui/${Qt5Gui_VERSION}"
-                "${_inc}/QtGui/${Qt5Gui_VERSION}/QtGui")
-        endif()
-    endforeach()
+endif()
+if(_furui_qzip_root)
+    message(STATUS "FuruiReader: QZipReader 私有头根目录 ${_furui_qzip_root}")
+    target_include_directories(FuruiCore PRIVATE
+        "${_furui_qzip_root}"
+        "${_furui_qzip_root}/${_furui_zip_dirname}")
+    set(_furui_have_private TRUE)
+endif()
+
+if(NOT _furui_have_private)
+    message(FATAL_ERROR
+        "找不到 QZipReader 私有头 <private/qzipreader_p.h>（EPUB 解析依赖它）。\n"
+        "Qt=${QT_VERSION}，${_furui_zip_module} 的 include 目录：${_furui_zip_includes}\n"
+        "说明 Qt 安装包缺少私有头（private headers）；请安装完整 Qt 或去掉 EPUB 支持。")
 endif()
 if(READER_HAS_TTS)
     target_link_libraries(FuruiCore PUBLIC ${QT}::TextToSpeech)
