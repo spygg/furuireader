@@ -26,6 +26,7 @@
         <file>qml/BookDetailPage.qml</file>
         <file>qml/TocPage.qml</file>
         <file>qml/ReaderPage.qml</file>
+        <file>qml/MediaReader.qml</file>
         <file>qml/SettingsPage.qml</file>
         <file>qml/CachePage.qml</file>
         <file>qml/ReadingStatsPage.qml</file>

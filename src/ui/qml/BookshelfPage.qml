@@ -375,8 +375,8 @@ Page {
     // 原生文件选择：桌面直接拿 file://；Android 由 Activity 把 content:// 复制到可读取路径。
     FileDialog {
         id: bookFileDialog
-        title: "选择 TXT 书籍"
-        nameFilters: ["TXT 书籍 (*.txt *.TXT)", "所有文件 (*)"]
+        title: "选择 TXT / EPUB 书籍"
+        nameFilters: ["书籍 (*.txt *.epub)", "所有文件 (*)"]
         onAccepted: {
             var u = ""
             if (selectedFiles && selectedFiles.length > 0)
@@ -412,7 +412,7 @@ Page {
                 TextField {
                     id: pathField
                     Layout.fillWidth: true
-                    placeholderText: "选择文件，或粘贴 TXT 完整路径，例如 G:/books/小说.txt"
+                    placeholderText: "选择文件，或粘贴书籍完整路径，例如 G:/books/小说.txt / 小说.epub"
                     color: uiPalette.text
                     selectByMouse: true
                     background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
@@ -432,7 +432,7 @@ Page {
                 TextField {
                     id: bookUrlField
                     Layout.fillWidth: true
-                    placeholderText: "或粘贴 TXT 下载地址 http(s)://…"
+                    placeholderText: "或粘贴书籍下载地址 http(s)://…（TXT / EPUB）"
                     color: uiPalette.text
                     selectByMouse: true
                     background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }

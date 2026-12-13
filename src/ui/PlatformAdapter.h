@@ -37,6 +37,8 @@ public:
     Q_INVOKABLE QString toFileUrl(const QString &path) const;
     Q_INVOKABLE QString localPath(const QString &url) const;
     Q_INVOKABLE void openExternal(const QString &url) const;
+    // 分享纯文本：Android 走系统分享面板；桌面复制到剪贴板。
+    Q_INVOKABLE bool shareText(const QString &text, const QString &title = QString()) const;
 
     // 本地书籍导入：Android SAF content:// → 应用私有可读取的绝对路径；桌面原样返回本地路径。
     Q_INVOKABLE QString importBookUri(const QString &uri) const;
@@ -57,6 +59,10 @@ public:
     Q_INVOKABLE void setImmersive(bool on);
     // 阅读状态栏配色：Android 状态栏背景跟随阅读主题，图标自动切换深浅；桌面 no-op。
     Q_INVOKABLE void setStatusBarColor(const QString &color);
+    // 阅读时保持亮屏：0 默认 / 1-3 分钟 / 4 常亮；桌面 no-op。
+    Q_INVOKABLE void setKeepLight(int mode);
+    // 阅读时屏幕方向：0 跟随系统 / 1 竖屏 / 2 横屏 / 3 自动旋转 / 4 反向竖屏；桌面 no-op。
+    Q_INVOKABLE void setScreenOrientation(int mode);
 
 signals:
     void batteryChanged();

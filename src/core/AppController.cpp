@@ -1,5 +1,6 @@
 #include "AppController.h"
 #include "BookSourceManager.h"
+#include "EpubBook.h"
 #include "HttpClient.h"
 #include "JsonStore.h"
 #include "LocalBook.h"
@@ -15,6 +16,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -158,6 +160,28 @@ void SearchListModel::setBooks(const QVector<Book> &books)
     m_books = books;
     endResetModel();
     emit countChanged();
+}
+
+void SearchListModel::appendBooks(const QVector<Book> &books)
+{
+    if (books.isEmpty())
+        return;
+    const int first = m_books.size();
+    beginInsertRows(QModelIndex(), first, first + books.size() - 1);
+    m_books += books;
+    endInsertRows();
+    emit countChanged();
+}
+
+void SearchListModel::setInShelf(const QString &url, bool inShelf)
+{
+    for (int i = 0; i < m_books.size(); ++i) {
+        if (m_books.at(i).url != url || m_books.at(i).inShelf == inShelf)
+            continue;
+        m_books[i].inShelf = inShelf;
+        const QModelIndex changed = index(i, 0);
+        emit dataChanged(changed, changed, {InShelfRole});
+    }
 }
 
 ChapterListModel::ChapterListModel(QObject *parent) : QAbstractListModel(parent) {}
@@ -655,7 +679,7 @@ void AppController::refreshExploreSources()
 {
     m_exploreSources.clear();
     for (const BookSource &s : JsonStore::instance()->sources()) {
-        if (!s.enabled() || s.type() != 0)
+        if (!s.enabled() || s.type() < 0 || s.type() > 2)
             continue;
         if (s.raw.value(QStringLiteral("exploreUrl")).toString().trimmed().isEmpty())
             continue;
@@ -683,10 +707,16 @@ void AppController::importLocalBook(const QString &path)
         setStatus(QStringLiteral("文件不存在"));
         return;
     }
-    Book book = LocalBook::bookFromFile(file);
-    m_localBookUrl = book.url;
-    m_localText = LocalBook::readText(file, book.charset);
-    const QVector<Chapter> toc = LocalBook::parseChapters(file, m_localText);
+    const bool epub = EpubBook::isEpub(file);
+    Book book = epub ? EpubBook::bookFromFile(file) : LocalBook::bookFromFile(file);
+    QVector<Chapter> toc;
+    if (epub) {
+        toc = EpubBook::chapters(file);
+    } else {
+        m_localBookUrl = book.url;
+        m_localText = LocalBook::readText(file, book.charset);
+        toc = LocalBook::parseChapters(file, m_localText);
+    }
     book.totalChapterNum = toc.size();
     book.durChapterTime = QDateTime::currentMSecsSinceEpoch();
     JsonStore::instance()->upsertBook(book);
@@ -742,7 +772,8 @@ void AppController::importBookFromUrl(const QString &url)
             name.remove(illegal);
             if (name.isEmpty())
                 name = QStringLiteral("网络书籍.txt");
-            if (!name.endsWith(QStringLiteral(".txt"), Qt::CaseInsensitive))
+            if (!name.endsWith(QStringLiteral(".txt"), Qt::CaseInsensitive)
+                && !name.endsWith(QStringLiteral(".epub"), Qt::CaseInsensitive))
                 name += QStringLiteral(".txt");
             const QString dir = Settings::filePath(QStringLiteral("imports"));
             QDir().mkpath(dir);
@@ -775,14 +806,18 @@ void AppController::checkIncomingBook()
         mf.close();
     }
     QFile::remove(marker);
-    const QString src = Settings::dataDir() + QStringLiteral("/incoming_book.txt");
+    QString ext = QStringLiteral(".txt");
+    const int dot = name.lastIndexOf(QLatin1Char('.'));
+    if (dot >= 0)
+        ext = name.mid(dot).toLower();
+    const QString src = Settings::dataDir() + QStringLiteral("/incoming_book") + ext;
     if (!QFile::exists(src))
         return;
     static const QRegularExpression illegal(QStringLiteral(R"([\\/:*?"<>|])"));
     name.remove(illegal);
     if (name.isEmpty())
         name = QStringLiteral("导入书籍.txt");
-    if (!name.endsWith(QStringLiteral(".txt"), Qt::CaseInsensitive))
+    if (!name.contains(QLatin1Char('.')))
         name += QStringLiteral(".txt");
     const QString dir = Settings::dataDir() + QStringLiteral("/imports");
     QDir().mkpath(dir);
@@ -1206,8 +1241,11 @@ QString AppController::applyContentRules(const QString &text, const QString &sou
 void AppController::refreshReplaceRules()
 {
     m_replaceRules.refresh();
-    if (!m_rawContent.isEmpty())
-        m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
+    if (!m_rawContent.isEmpty()) {
+        m_currentContent = m_currentBook.type == 0
+                ? applyContentRules(m_rawContent, m_currentBook.origin)
+                : m_rawContent;
+    }
     emit readerChanged();
 }
 
@@ -1215,8 +1253,27 @@ void AppController::refreshReadingContent()
 {
     if (m_rawContent.isEmpty())
         return;
+    m_currentContent = m_currentBook.type == 0
+            ? applyContentRules(m_rawContent, m_currentBook.origin)
+            : m_rawContent;
+    emit readerChanged();
+}
+
+bool AppController::saveCurrentChapterContent(const QString &text)
+{
+    if (m_currentChapterIndex < 0 || m_currentChapterIndex >= m_chaptersList.size())
+        return false;
+    if (text.trimmed().isEmpty()) {
+        setStatus(QStringLiteral("正文不能为空"));
+        return false;
+    }
+    const Chapter c = m_chaptersList.at(m_currentChapterIndex);
+    m_rawContent = text;
+    saveCachedContent(c, text);
     m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
     emit readerChanged();
+    setStatus(QStringLiteral("正文已保存"));
+    return true;
 }
 
 QVariantMap AppController::replaceRuleAt(int row) const
@@ -1353,7 +1410,7 @@ void AppController::addSearchBookToShelf(int row)
         book.durChapterTime = QDateTime::currentMSecsSinceEpoch();
     JsonStore::instance()->upsertBook(book);
     m_searchBooks[row].inShelf = true;
-    m_search.setBooks(m_searchBooks);
+    m_search.setInShelf(book.url, true);
     refreshShelf();
     setStatus(QStringLiteral("已加入书架：%1").arg(book.name));
 }
@@ -2353,15 +2410,16 @@ void AppController::startSearch(const QString &key, bool trackHistory)
     setStatus(QStringLiteral("搜索中：%1").arg(word));
     m_pendingSearches = 0;
 
-    const QVector<BookSource> all = JsonStore::instance()->sources();
+    const QVector<BookSource> &all = JsonStore::instance()->sources();
     for (const BookSource &s : all) {
-        if (!s.enabled() || s.searchUrl().isEmpty() || s.type() != 0)
+        // 文本 / 音频 / 图片书源都参与搜索（对应 legado 全类型搜索）
+        if (!s.enabled() || s.searchUrl().isEmpty() || s.type() < 0 || s.type() > 2)
             continue;
         m_searchQueue.append(s);
     }
     if (m_searchQueue.isEmpty()) {
         setBusy(false);
-        setStatus(QStringLiteral("没有可用于搜索的文本书源"));
+        setStatus(QStringLiteral("没有可用于搜索的书源"));
         return;
     }
     // 先返回让搜索页 / 换源弹窗完成一帧渲染，再分批准备请求。
@@ -2376,10 +2434,12 @@ void AppController::startSearch(const QString &key, bool trackHistory)
 
 void AppController::searchNextSource()
 {
-    // 每帧只处理少量书源：单个搜索规则可能执行 JS，连续几百个会长时间占用 UI 线程。
-    const int kBatch = 4;
-    int issued = 0;
-    while (!m_searchQueue.isEmpty() && issued < kBatch) {
+    // 每帧只占用很短一段时间：单个搜索规则可能执行 JS，连续几百个会长时间
+    // 占用 GUI 线程，导致换源弹窗 / 搜索结果列表滚动明显卡顿。
+    // 这里按时间预算处理，剩余的留到下一帧（16ms 后）继续。
+    QElapsedTimer budget;
+    budget.start();
+    while (!m_searchQueue.isEmpty() && budget.elapsed() < 8) {
         const BookSource s = m_searchQueue.takeFirst();
         RuleEngine::Context ctx;
         ctx.vars.insert(QStringLiteral("searchKey"), m_searchWord);
@@ -2398,7 +2458,6 @@ void AppController::searchNextSource()
         RequestSpec spec = HttpClient::parseSpec(resolved, HttpClient::headersFromJson(s.header()));
         spec.body = RuleEngine::fillTemplate(QString::fromUtf8(spec.body), ctx).toUtf8();
         ++m_pendingSearches;
-        ++issued;
         QPointer<AppController> self(this);
         const BookSource source = s;
         const QString word = m_searchWord;
@@ -2418,7 +2477,7 @@ void AppController::searchNextSource()
     }
     if (!m_searchQueue.isEmpty()) {
         const int gen = m_searchGeneration;
-        QTimer::singleShot(0, this, [this, gen] {
+        QTimer::singleShot(16, this, [this, gen] {
             if (gen == m_searchGeneration)
                 searchNextSource();
         });
@@ -2442,15 +2501,19 @@ void AppController::parseRemoteSearch(const QString &key, const BookSource &sour
 
     const QVariantList items = RuleEngine::evalElements(
         rules.value(QStringLiteral("bookList")).toString(), ctx);
+    // 新结果先收集，最后一次性插入模型，避免每解析完一个书源就 reset 整表。
+    QVector<Book> added;
     for (const QVariant &item : items) {
         Book b;
         b.name = RuleEngine::evalOn(rules.value(QStringLiteral("name")).toString(), item, ctx);
         if (b.name.isEmpty())
             continue;
         if (m_changeSourceMode) {
-            // 换源搜索：只保留书名相同的候选（忽略大小写与空白）
+            // 换源搜索：只保留书名相同、且类型一致的候选（文本/音频/图片不可混用）
             const QString want = m_currentBook.name.trimmed();
             if (b.name.trimmed().compare(want, Qt::CaseInsensitive) != 0)
+                continue;
+            if (source.type() != m_currentBook.type)
                 continue;
         }
         b.author = RuleEngine::evalOn(rules.value(QStringLiteral("author")).toString(), item, ctx);
@@ -2468,15 +2531,18 @@ void AppController::parseRemoteSearch(const QString &key, const BookSource &sour
             source.url(), RuleEngine::evalOn(rules.value(QStringLiteral("coverUrl")).toString(), item, ctx));
         b.origin = source.url();
         b.originName = source.name();
+        b.type = source.type();
         b.inShelf = JsonStore::instance()->findBook(b.url) != nullptr;
         bool dup = false;
         for (const Book &old : m_searchBooks) {
             if (old.url == b.url) { dup = true; break; }
         }
-        if (!dup)
+        if (!dup) {
             m_searchBooks.append(b);
+            added.append(b);
+        }
     }
-    m_search.setBooks(m_searchBooks);
+    m_search.appendBooks(added);
 }
 
 // ---------------------------------------------------------------------------
@@ -2701,6 +2767,7 @@ void AppController::parseExplorePage(const BookSource &source, const QString &ht
             rules.value(QStringLiteral("coverUrl")).toString(), item, ctx));
         b.origin = source.url();
         b.originName = source.name();
+        b.type = source.type();
         b.inShelf = JsonStore::instance()->findBook(b.url) != nullptr;
         bool dup = false;
         for (const Book &old : m_exploreBooks) {
@@ -2771,7 +2838,7 @@ void AppController::addBookToShelf(const QString &url, const QString &origin)
     for (Book &b : m_exploreBooks) {
         if (b.url == book.url) b.inShelf = true;
     }
-    m_search.setBooks(m_searchBooks);
+    m_search.setInShelf(book.url, true);
     m_explore.setBooks(m_exploreBooks);
     refreshShelf();
     setStatus(QStringLiteral("已加入书架：%1").arg(book.name));
@@ -2833,6 +2900,7 @@ void AppController::openBookInternal(const QString &url, const QString &origin,
     m_currentChapterTitle.clear();
     m_currentContent.clear();
     m_rawContent.clear();
+    m_currentChapterBaseUrl.clear();
     m_chaptersList.clear();
     m_chapters.setChapters(m_chaptersList);
     m_progress = 0;
@@ -2840,11 +2908,15 @@ void AppController::openBookInternal(const QString &url, const QString &origin,
     emit openReaderRequested();
 
     if (book.origin == QStringLiteral("loc_book")) {
-        if (m_localBookUrl != book.url || m_localText.isEmpty()) {
-            m_localText = LocalBook::readText(book.url, book.charset);
-            m_localBookUrl = book.url;
+        if (EpubBook::isEpub(book.url)) {
+            m_chaptersList = EpubBook::chapters(book.url);
+        } else {
+            if (m_localBookUrl != book.url || m_localText.isEmpty()) {
+                m_localText = LocalBook::readText(book.url, book.charset);
+                m_localBookUrl = book.url;
+            }
+            m_chaptersList = LocalBook::parseChapters(book.url, m_localText);
         }
-        m_chaptersList = LocalBook::parseChapters(book.url, m_localText);
         m_chapters.setChapters(m_chaptersList);
         if (book.totalChapterNum != m_chaptersList.size()) {
             if (Book *p = JsonStore::instance()->findBook(book.url))
@@ -2997,6 +3069,7 @@ void AppController::loadChapter(int index)
     const int chapterIndex = index;
     m_currentChapterIndex = index;
     m_currentChapterTitle = c.title;
+    m_currentChapterBaseUrl = c.url.isEmpty() ? c.baseUrl : c.url;
     m_currentContent.clear();
     m_rawContent.clear();
     m_chapters.setCurrentIndex(index);
@@ -3012,8 +3085,15 @@ void AppController::loadChapter(int index)
     emit readerChanged();
 
     if (m_currentBook.origin == QStringLiteral("loc_book")) {
-        m_rawContent = LocalBook::chapterText(
-            LocalBook::readText(m_currentBook.url, m_currentBook.charset), c);
+        // 本地书优先读编辑后的缓存；没有缓存（未编辑过）再读原文件。
+        m_rawContent = loadCachedContent(c);
+        if (m_rawContent.isEmpty()) {
+            if (EpubBook::isEpub(m_currentBook.url))
+                m_rawContent = EpubBook::chapterText(m_currentBook.url, c);
+            else
+                m_rawContent = LocalBook::chapterText(
+                    LocalBook::readText(m_currentBook.url, m_currentBook.charset), c);
+        }
         m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
         emit readerChanged();
         finishBookRequest(bookGeneration);
@@ -3021,7 +3101,9 @@ void AppController::loadChapter(int index)
     }
     m_rawContent = loadCachedContent(c);
     if (!m_rawContent.isEmpty()) {
-        m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
+        m_currentContent = m_currentBook.type == 0
+                ? applyContentRules(m_rawContent, m_currentBook.origin)
+                : m_rawContent;
         emit readerChanged();
         prefetchChapters(index, 3);
         finishBookRequest(bookGeneration); // harmless no-op unless busy was left by invalidated requests
@@ -3091,7 +3173,10 @@ void AppController::parseRemoteContent(const Book &book, const Chapter &chapter,
     // 缓存保存净化前的正文，替换规则变更后无需清缓存即可重算。
     m_rawContent = rawContent;
     saveCachedContent(chapter, m_rawContent);
-    m_currentContent = applyContentRules(m_rawContent, book.origin);
+    // 音频/图片书源的内容是播放地址或图片地址，不能套用文本净化/简繁转换。
+    m_currentContent = m_currentBook.type == 0
+            ? applyContentRules(m_rawContent, book.origin)
+            : m_rawContent;
     emit readerChanged();
     // 正文章节显示后，后台预取后续几章，翻章时可直接读缓存
     prefetchChapters(chapterIndex, 3);
@@ -3176,6 +3261,10 @@ QString AppController::extractContent(const BookSource &source, const Book &book
     QString body = raw.isEmpty() ? ctx.content : RuleEngine::evalFirst(raw, ctx);
     if (body.isEmpty())
         body = ctx.content;
+    // 音频/图片书源必须保留原始 JSON/HTML（里面是播放地址或图片链接），
+    // 转成纯文本会把资源地址一起丢掉。
+    if (book.type != 0)
+        return body.trimmed();
     // HTML 里单个 <br> 是段内换行，只有块级标签/空行才算新段落
     return RuleEngine::mergeSoftLines(RuleEngine::htmlToText(body));
 }
@@ -3296,8 +3385,14 @@ QString AppController::exportBookTxt()
         text += c.title + QStringLiteral("\r\n\r\n");
         QString body;
         if (m_currentBook.origin == QStringLiteral("loc_book")) {
-            body = LocalBook::chapterText(
-                LocalBook::readText(m_currentBook.url, m_currentBook.charset), c);
+            body = loadCachedContent(c);
+            if (body.isEmpty()) {
+                if (EpubBook::isEpub(m_currentBook.url))
+                    body = EpubBook::chapterText(m_currentBook.url, c);
+                else
+                    body = LocalBook::chapterText(
+                        LocalBook::readText(m_currentBook.url, m_currentBook.charset), c);
+            }
         } else {
             body = loadCachedContent(c);
             if (body.isEmpty())
@@ -3425,6 +3520,186 @@ QStringList AppController::chapterParagraphs() const
     return out;
 }
 
+namespace {
+
+bool looksLikeImageUrl(const QString &s)
+{
+    if (s.startsWith(QLatin1String("data:image/"), Qt::CaseInsensitive))
+        return true;
+    if (s.contains(QLatin1Char(' ')) || s.contains(QLatin1Char('\n')))
+        return false;
+    static const QRegularExpression extRe(
+        QStringLiteral("\\.(?:jpe?g|png|webp|gif|bmp|avif|svg)(?:[?#].*)?$"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (extRe.match(s).hasMatch())
+        return true;
+    // 无扩展名的 CDN 图片：只接受明确带协议的地址，避免把标题文字当图片
+    return s.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)
+        || s.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)
+        || s.startsWith(QLatin1String("//"));
+}
+
+bool looksLikeMediaUrl(const QString &s)
+{
+    if (s.contains(QLatin1Char(' ')) || s.contains(QLatin1Char('\n')))
+        return false;
+    static const QRegularExpression extRe(
+        QStringLiteral("\\.(?:mp3|m4a|aac|ogg|oga|flac|wav|opus|m3u8|ts)(?:[?#].*)?$"),
+        QRegularExpression::CaseInsensitiveOption);
+    return extRe.match(s).hasMatch();
+}
+
+void collectJsonStrings(const QJsonValue &value, QStringList *out)
+{
+    if (value.isString()) {
+        const QString s = value.toString().trimmed();
+        if (!s.isEmpty() && !out->contains(s))
+            out->append(s);
+    } else if (value.isArray()) {
+        const QJsonArray array = value.toArray();
+        for (const QJsonValue &v : array)
+            collectJsonStrings(v, out);
+    } else if (value.isObject()) {
+        const QJsonObject object = value.toObject();
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it)
+            collectJsonStrings(it.value(), out);
+    }
+}
+
+QStringList jsonStrings(const QString &text)
+{
+    QStringList out;
+    const QString trimmed = text.trimmed();
+    if (!(trimmed.startsWith(QLatin1Char('{')) || trimmed.startsWith(QLatin1Char('['))))
+        return out;
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.toUtf8());
+    if (doc.isNull())
+        return out;
+    collectJsonStrings(doc.isArray() ? QJsonValue(doc.array()) : QJsonValue(doc.object()), &out);
+    return out;
+}
+
+} // namespace
+
+QString AppController::currentChapterAudioUrl() const
+{
+    if (m_currentBook.type != 1 || m_currentContent.trimmed().isEmpty())
+        return QString();
+    const QString content = m_currentContent.trimmed();
+
+    QString found;
+    // 1) JSON：书源常返回 {"url": "...mp3"} 或 ["...m3u8", ...]
+    const QStringList strings = jsonStrings(content);
+    for (const QString &s : strings) {
+        if (looksLikeMediaUrl(s)) {
+            found = s;
+            break;
+        }
+    }
+    // 2) HTML：<audio src> / <source src>
+    if (found.isEmpty()) {
+        static const QRegularExpression tagRe(
+            QStringLiteral("<(?:audio|source)\\b[^>]*\\bsrc\\s*=\\s*[\"']([^\"']+)[\"']"),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto m = tagRe.match(content);
+        if (m.hasMatch())
+            found = m.captured(1).trimmed();
+    }
+    // 3) 正文里直接出现媒体地址
+    if (found.isEmpty()) {
+        static const QRegularExpression urlRe(
+            QStringLiteral("(?:https?:)?//[^\\s\"'<>]+\\.(?:mp3|m4a|aac|ogg|oga|flac|wav|opus|m3u8|ts)(?:\\?[^\\s\"'<>]*)?")
+                , QRegularExpression::CaseInsensitiveOption);
+        const auto m = urlRe.match(content);
+        if (m.hasMatch())
+            found = m.captured(0);
+    }
+    // 4) 首行就是一个地址
+    if (found.isEmpty()) {
+        const QStringList lines = content.split(QLatin1Char('\n'));
+        for (const QString &line : lines) {
+            const QString l = line.trimmed();
+            if (l.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)
+                || l.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
+                found = l;
+                break;
+            }
+        }
+    }
+    if (found.isEmpty())
+        return QString();
+    found = found.trimmed();
+    if (found.startsWith(QLatin1String("//")))
+        found.prepend(QStringLiteral("https:"));
+    return HttpClient::absoluteUrl(m_currentChapterBaseUrl, found);
+}
+
+QStringList AppController::currentChapterImages() const
+{
+    QStringList out;
+    if (m_currentBook.type != 2 || m_currentContent.trimmed().isEmpty())
+        return out;
+    const QString content = m_currentContent;
+
+    // 1) JSON 数组 / 对象里的图片地址
+    for (const QString &s : jsonStrings(content)) {
+        if (looksLikeImageUrl(s) && !out.contains(s))
+            out.append(s);
+    }
+    // 2) HTML <img>：优先懒加载属性，避免拿到占位图
+    if (out.isEmpty()) {
+        static const QRegularExpression imgTagRe(
+            QStringLiteral("<img\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression attrRe(
+            QStringLiteral("(data-src|data-original|data-lazy-src|src)\\s*=\\s*[\"']([^\"']+)[\"']"),
+            QRegularExpression::CaseInsensitiveOption);
+        auto tags = imgTagRe.globalMatch(content);
+        while (tags.hasNext()) {
+            const QString tag = tags.next().captured(0);
+            QString src;
+            auto attrs = attrRe.globalMatch(tag);
+            while (attrs.hasNext()) {
+                const auto m = attrs.next();
+                const QString key = m.captured(1).toLower();
+                const QString value = m.captured(2).trimmed();
+                if (value.isEmpty() || value.startsWith(QLatin1String("data:image/svg")))
+                    continue;
+                if (key == QLatin1String("src"))
+                    src = src.isEmpty() ? value : src;
+                else
+                    src = value;   // data-* 优先
+            }
+            if (!src.isEmpty() && !out.contains(src))
+                out.append(src);
+        }
+    }
+    // 3) 纯文本：每行一个图片地址
+    if (out.isEmpty()) {
+        const QStringList lines = content.split(QRegularExpression(QStringLiteral("[\\r\\n]+")),
+                                                Qt::SkipEmptyParts);
+        for (const QString &line : lines) {
+            const QString l = line.trimmed();
+            if (looksLikeImageUrl(l) && !out.contains(l))
+                out.append(l);
+        }
+    }
+
+    QStringList resolved;
+    for (const QString &raw : out) {
+        if (raw.startsWith(QLatin1String("data:image/"), Qt::CaseInsensitive)) {
+            resolved.append(raw);
+            continue;
+        }
+        QString u = raw;
+        if (u.startsWith(QLatin1String("//")))
+            u.prepend(QStringLiteral("https:"));
+        u = HttpClient::absoluteUrl(m_currentChapterBaseUrl, u);
+        if (!u.isEmpty())
+            resolved.append(u);
+    }
+    return resolved;
+}
+
 QVariantList AppController::searchInBook(const QString &keyword)
 {
     QVariantList results;
@@ -3433,11 +3708,20 @@ QVariantList AppController::searchInBook(const QString &keyword)
     // 遍历当前书已缓存章节正文做全文搜索
     const QString dir = Settings::cacheDir(cacheKey(m_currentBook.url));
     for (const Chapter &c : m_chaptersList) {
+        QString raw;
         QFile f(dir + QStringLiteral("/%1.v2.txt").arg(c.index));
-        if (!f.open(QIODevice::ReadOnly))
+        if (f.open(QIODevice::ReadOnly)) {
+            raw = QString::fromUtf8(f.readAll());
+        } else if (m_currentBook.origin == QStringLiteral("loc_book")) {
+            if (EpubBook::isEpub(m_currentBook.url))
+                raw = EpubBook::chapterText(m_currentBook.url, c);
+            else
+                raw = LocalBook::chapterText(
+                    LocalBook::readText(m_currentBook.url, m_currentBook.charset), c);
+        }
+        if (raw.isEmpty())
             continue;
-        const QString text = applyContentRules(QString::fromUtf8(f.readAll()),
-                                               m_currentBook.origin);
+        const QString text = applyContentRules(raw, m_currentBook.origin);
         int pos = 0;
         while (true) {
             const int hit = text.indexOf(keyword, pos);

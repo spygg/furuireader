@@ -62,6 +62,7 @@ set(CORE_FILES
     core/BookSourceManager.h core/BookSourceManager.cpp
     core/ReplaceRule.h core/ReplaceRule.cpp
     core/LocalBook.h core/LocalBook.cpp
+    core/EpubBook.h core/EpubBook.cpp
     core/Paginator.h core/Paginator.cpp
     core/ReadConfig.h core/ReadConfig.cpp
     core/TtsController.h core/TtsController.cpp
@@ -112,6 +113,26 @@ add_library(FuruiCore STATIC ${CORE_FILES})
 target_include_directories(FuruiCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
 target_link_libraries(FuruiCore PUBLIC
     ${QT}::Core ${QT}::Gui ${QT}::Network ${QT}::Concurrent ${QT}::Qml)
+# EPUB 解析使用 Qt 自带的 QZipReader（Qt6 位于 QtCore 私有头文件；符号由 Qt6Core 导出）。
+if(QT_VERSION_MAJOR GREATER_EQUAL 6)
+    get_target_property(_furui_core_includes ${QT}::Core INTERFACE_INCLUDE_DIRECTORIES)
+    foreach(_inc IN LISTS _furui_core_includes)
+        if(_inc MATCHES "/include$")
+            target_include_directories(FuruiCore PRIVATE
+                "${_inc}/QtCore/${Qt6Core_VERSION}"
+                "${_inc}/QtCore/${Qt6Core_VERSION}/QtCore")
+        endif()
+    endforeach()
+else()
+    get_target_property(_furui_gui_includes ${QT}::Gui INTERFACE_INCLUDE_DIRECTORIES)
+    foreach(_inc IN LISTS _furui_gui_includes)
+        if(_inc MATCHES "/include$")
+            target_include_directories(FuruiCore PRIVATE
+                "${_inc}/QtGui/${Qt5Gui_VERSION}"
+                "${_inc}/QtGui/${Qt5Gui_VERSION}/QtGui")
+        endif()
+    endforeach()
+endif()
 if(READER_HAS_TTS)
     target_link_libraries(FuruiCore PUBLIC ${QT}::TextToSpeech)
     target_compile_definitions(FuruiCore PUBLIC FURUI_HAS_TTS=1)
@@ -143,6 +164,8 @@ if(FURUI_BUILD_PROBE)
     target_link_libraries(ReadProbe PRIVATE FuruiCore ${QT}::Core ${QT}::Network)
     add_executable(PaginateProbe tools/paginate_probe.cpp)
     target_link_libraries(PaginateProbe PRIVATE FuruiCore ${QT}::Core ${QT}::Gui)
+    add_executable(EpubProbe tools/epub_probe.cpp)
+    target_link_libraries(EpubProbe PRIVATE FuruiCore ${QT}::Core ${QT}::Gui)
     if(READER_HAS_EDGE_TTS)
         add_executable(EdgeProbe tools/edge_probe.cpp)
         target_link_libraries(EdgeProbe PRIVATE FuruiCore ${QT}::Gui)

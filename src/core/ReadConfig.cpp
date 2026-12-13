@@ -49,6 +49,12 @@ ReadConfig::ReadConfig(QObject *parent)
     m_clickActions = defaultClickActions();
     load();
     refreshFonts();
+    // 字号/行距等滑条在拖动过程中会连续 set，直接落盘既卡又费写；
+    // 统一在 changed 后延迟保存，保证退出应用不丢排版设置。
+    m_saveTimer.setSingleShot(true);
+    m_saveTimer.setInterval(500);
+    connect(&m_saveTimer, &QTimer::timeout, this, &ReadConfig::save);
+    connect(this, &ReadConfig::changed, this, [this] { m_saveTimer.start(); });
 }
 
 TypesetParams ReadConfig::typeset() const
@@ -308,6 +314,8 @@ void ReadConfig::save()
     root.insert("nightText", m_nightText);
     root.insert("guideShown", m_guideShown);
     root.insert("fullScreen", m_fullScreen);
+    root.insert("keepLight", m_keepLight);
+    root.insert("screenOrientation", m_screenOrientation);
     root.insert("nightMode", m_nightMode);
     root.insert("readConfigVersion", 5);
     QJsonArray actions;
@@ -393,6 +401,8 @@ void ReadConfig::load()
         m_presetIndex = 1;
     m_guideShown = root.value("guideShown").toBool(false);
     m_fullScreen = root.value("fullScreen").toBool(true);
+    m_keepLight = qBound(0, root.value("keepLight").toInt(0), 4);
+    m_screenOrientation = qBound(0, root.value("screenOrientation").toInt(0), 4);
     m_nightMode = root.value("nightMode").toBool(false);
     m_clickActions = defaultClickActions();
     if (root.contains("clickActions")) {

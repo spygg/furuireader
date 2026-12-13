@@ -834,11 +834,16 @@ static QVariantList evalOne(const QString &rawRule, const Context &ctx, bool asE
     }
 
     QVariantList values;
+    // JSON 内容里可能带 HTML 片段（例如图片书源返回 {"content":"<img ...>"}），
+    // 不能因为看到 '<' 就整段当 HTML 解析，否则裸字段规则取不到 JSON 字段。
+    const QString trimmedContent = content.trimmed();
+    const bool jsonContent = trimmedContent.startsWith(QLatin1Char('{'))
+        || trimmedContent.startsWith(QLatin1Char('['));
     if (xpathRule) {
         values = evalXPathRule(rule, ctx, asElements);
     } else if (rule.startsWith(QLatin1Char('$'))) {
         values = evalJsonPath(rule, content);
-    } else if (content.contains(QLatin1Char('<'))) {
+    } else if (!jsonContent && content.contains(QLatin1Char('<'))) {
         const QVector<HtmlNode> nodes = parseHtml(content);
         // legado jsoup 规则：`selA@selB@get` 多段选择；末段为取值修饰符（文本模式）。
         static const QStringList knownMods = {
@@ -968,7 +973,7 @@ static QVariantList evalOne(const QString &rawRule, const Context &ctx, bool asE
             }
         }
     }
-    if (values.isEmpty() && !rule.isEmpty() && !content.contains(QLatin1Char('<'))
+    if (values.isEmpty() && !rule.isEmpty() && (!content.contains(QLatin1Char('<')) || jsonContent)
         && !rule.startsWith(QLatin1Char('$'))) {
         // 纯文本 / JSON 字段简写：在 JSON 对象上尝试 $.rule
         const QVariantList alt = evalJsonPath(QStringLiteral("$.") + rule, content);

@@ -137,7 +137,8 @@ Page {
                                 }
                             }
                             Button {
-                                text: "开始阅读"
+                                text: book.type === 1 ? "开始播放"
+                                      : (book.type === 2 ? "开始看图" : "开始阅读")
                                 highlighted: true
                                 onClicked: {
                                     app.openBook(book.url, book.origin)

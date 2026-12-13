@@ -51,6 +51,10 @@ public:
     QHash<int, QByteArray> roleNames() const override;
     Q_INVOKABLE QVariantMap get(int row) const;
     void setBooks(const QVector<Book> &books);
+    // 搜索结果逐源到达：只追加新增行，不 reset 整表，避免滚动时列表重建。
+    void appendBooks(const QVector<Book> &books);
+    // 加入书架后只刷新对应行的 inShelf，避免整表 reset。
+    void setInShelf(const QString &url, bool inShelf);
 
 signals:
     void countChanged();
@@ -149,6 +153,8 @@ class AppController : public QObject {
     Q_PROPERTY(QString currentChapterTitle READ currentChapterTitle NOTIFY readerChanged)
     Q_PROPERTY(QString currentContent READ currentContent NOTIFY readerChanged)
     Q_PROPERTY(int currentChapterIndex READ currentChapterIndex NOTIFY readerChanged)
+    // 当前书类型：0 文本 / 1 音频 / 2 图片（对应 legado Book.type）
+    Q_PROPERTY(int currentBookType READ currentBookType NOTIFY readerChanged)
     Q_PROPERTY(int chapterCount READ chapterCount NOTIFY readerChanged)
     Q_PROPERTY(int progress READ progress NOTIFY readerChanged)
     Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY readerChanged)
@@ -211,7 +217,13 @@ public:
     QString currentBookName() const { return m_currentBookName; }
     QString currentChapterTitle() const { return m_currentChapterTitle; }
     QString currentContent() const { return m_currentContent; }
+    Q_INVOKABLE QString currentRawContent() const { return m_rawContent; }
     int currentChapterIndex() const { return m_currentChapterIndex; }
+    int currentBookType() const { return m_currentBook.type; }
+    // 音频书源：从当前章正文规则结果里提取可播放地址
+    Q_INVOKABLE QString currentChapterAudioUrl() const;
+    // 图片书源：从当前章正文规则结果里提取图片地址（已补全为绝对 URL）
+    Q_INVOKABLE QStringList currentChapterImages() const;
     int chapterCount() const { return m_chaptersList.size(); }
     int progress() const { return m_progress; }
     int fontSize() const { return m_fontSize; }
@@ -332,6 +344,8 @@ public:
     Q_INVOKABLE QStringList chapterParagraphs() const;
     // 全文搜索：扫描当前书缓存正文
     Q_INVOKABLE QVariantList searchInBook(const QString &keyword);
+    // 编辑当前章正文：保存到缓存并重新应用替换规则
+    Q_INVOKABLE bool saveCurrentChapterContent(const QString &text);
 
     // 书签（对应 legado Bookmark）
     Q_INVOKABLE void addBookmark(const QString &text);
@@ -487,6 +501,7 @@ private:
     QString m_currentChapterTitle;
     QString m_currentContent;
     QString m_rawContent;          // 净化前正文，规则变更后可即时重算
+    QString m_currentChapterBaseUrl;   // 当前章 URL，图片/音频相对地址按它补全
     int m_currentChapterIndex = -1;
     // 每次打开 / 换源 / 离开当前书籍递增；异步回调只认最新世代。
     int m_bookGeneration = 0;

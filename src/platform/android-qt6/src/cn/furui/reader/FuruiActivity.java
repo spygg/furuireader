@@ -2,6 +2,7 @@ package cn.furui.reader;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -99,7 +100,12 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
                 in = new FileInputStream(new File(data.getPath()));
             if (in == null)
                 return;
-            File out = new File(getFilesDir(), "incoming_book.txt");
+            String name = data.getLastPathSegment();
+            if (name == null || name.length() == 0)
+                name = "导入书籍.txt";
+            int dot = name.lastIndexOf('.');
+            String ext = dot >= 0 ? name.substring(dot) : ".txt";
+            File out = new File(getFilesDir(), "incoming_book" + ext);
             OutputStream fos = new FileOutputStream(out);
             byte[] buf = new byte[8192];
             int n;
@@ -107,9 +113,6 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
                 fos.write(buf, 0, n);
             fos.close();
             in.close();
-            String name = data.getLastPathSegment();
-            if (name == null || name.length() == 0)
-                name = "导入书籍.txt";
             FileOutputStream marker = new FileOutputStream(new File(getFilesDir(), ".incoming_book"));
             marker.write(name.getBytes("UTF-8"));
             marker.close();
@@ -174,6 +177,94 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
     {
         // sRGB 相对亮度：浅色背景用深色状态栏图标，夜间/深色背景用浅色图标。
         return androidx.core.graphics.ColorUtils.calculateLuminance(color) >= 0.5;
+    }
+
+    // 阅读时保持亮屏：0 默认 / 1-3 分钟 / 4 常亮。
+    private static final Runnable clearKeepScreen = new Runnable() {
+        @Override
+        public void run() {
+            Activity activity = sActivity;
+            if (activity == null)
+                return;
+            Window window = activity.getWindow();
+            if (window != null)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    };
+
+    public static void setKeepLight(final int mode)
+    {
+        final Activity activity = sActivity;
+        if (activity == null)
+            return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Window window = activity.getWindow();
+                if (window == null)
+                    return;
+                View decor = window.getDecorView();
+                decor.removeCallbacks(clearKeepScreen);
+                if (mode <= 0) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    return;
+                }
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (mode <= 3)
+                    decor.postDelayed(clearKeepScreen, mode * 60L * 1000L);
+            }
+        });
+    }
+
+    // 阅读时屏幕方向：0 跟随系统 / 1 竖屏 / 2 横屏 / 3 自动旋转 / 4 反向竖屏。
+    public static void setScreenOrientation(final int mode)
+    {
+        final Activity activity = sActivity;
+        if (activity == null)
+            return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                int orientation;
+                switch (mode) {
+                case 1:
+                    orientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+                    break;
+                case 2:
+                    orientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+                    break;
+                case 3:
+                    orientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR;
+                    break;
+                case 4:
+                    orientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT;
+                    break;
+                default:
+                    orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+                    break;
+                }
+                activity.setRequestedOrientation(orientation);
+            }
+        });
+    }
+
+    // 选中正文分享：交给系统分享面板（微信/QQ/邮件等）。
+    public static boolean shareText(final String text, final String title)
+    {
+        final Activity activity = sActivity;
+        if (activity == null || text == null || text.length() == 0)
+            return false;
+        try {
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("text/plain");
+            intent.putExtra(Intent.EXTRA_TEXT, text);
+            if (title != null && title.length() > 0)
+                intent.putExtra(Intent.EXTRA_SUBJECT, title);
+            activity.startActivity(Intent.createChooser(intent, "分享"));
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private void applyStatusBar()
@@ -304,7 +395,7 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
             if (in == null)
                 return "";
             name = name.replace('\\', '_').replace('/', '_');
-            if (!name.toLowerCase().endsWith(".txt"))
+            if (!name.contains('.'))
                 name += ".txt";
             File dir = new File(sActivity.getFilesDir(), "imports");
             if (!dir.exists())

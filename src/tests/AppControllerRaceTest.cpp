@@ -1,5 +1,6 @@
 #include "AppController.h"
 #include "JsonStore.h"
+#include "ReadConfig.h"
 #include "Settings.h"
 
 #include <QCoreApplication>
@@ -110,6 +111,35 @@ private slots:
         const QString dir = Settings::dataDir();
         QDir(dir).removeRecursively();
         QDir().mkpath(dir);
+    }
+
+    void searchResultsAppendWithoutResettingModel()
+    {
+        // 换源弹窗打开后会逐源返回结果；每次 reset 都会重建整张列表，
+        // 用户此时上下滚动就会卡顿。追加必须只插入新增行。
+        SearchListModel model;
+        Book first;
+        first.url = QStringLiteral("https://example.com/a");
+        first.name = QStringLiteral("A");
+        model.setBooks({first});
+
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy insertSpy(&model, &QAbstractItemModel::rowsInserted);
+
+        Book second = first;
+        second.url = QStringLiteral("https://example.com/b");
+        second.name = QStringLiteral("B");
+        model.appendBooks({second});
+
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(insertSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 2);
+
+        QSignalSpy changedSpy(&model, &QAbstractItemModel::dataChanged);
+        model.setInShelf(first.url, true);
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(model.get(0).value(QStringLiteral("inShelf")).toBool(), true);
+        QCOMPARE(model.get(1).value(QStringLiteral("inShelf")).toBool(), false);
     }
 
     void largeSourceImportKeepsEventLoopResponsive()
@@ -297,6 +327,128 @@ private slots:
 
         QVERIFY(server.requestedPaths().contains(QStringLiteral("/source/0/book")));
         QVERIFY(server.requestedPaths().contains(QStringLiteral("/source/1/book")));
+    }
+
+    void editedChapterContentOverridesLocalFile()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString path = temp.path() + QStringLiteral("/edited.txt");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QStringLiteral("第一章 开始\n原始正文第一段\n第二章 继续\n正文里有特殊标记甲乙丙\n")
+                       .toUtf8());
+        file.close();
+
+        AppController app;
+        app.importLocalBook(path);
+        QTRY_COMPARE_WITH_TIMEOUT(app.currentChapterIndex(), 0, 5000);
+        QVERIFY(app.currentContent().contains(QStringLiteral("原始正文第一段")));
+
+        // 未缓存章节也能被全文搜索命中（EPUB/本地书不再依赖手动缓存）
+        const QVariantList hits = app.searchInBook(QStringLiteral("特殊标记甲乙丙"));
+        QCOMPARE(hits.size(), 1);
+
+        QVERIFY(app.saveCurrentChapterContent(QStringLiteral("修改后的正文")));
+        QVERIFY(app.currentContent().contains(QStringLiteral("修改后的正文")));
+        QVERIFY(!app.saveCurrentChapterContent(QStringLiteral("   ")));
+
+        // 重新打开同一本书：编辑缓存必须优先于原始 TXT
+        AppController reopened;
+        reopened.openBook(path, QStringLiteral("loc_book"));
+        QTRY_COMPARE_WITH_TIMEOUT(reopened.currentChapterIndex(), 0, 5000);
+        QVERIFY2(reopened.currentContent().contains(QStringLiteral("修改后的正文")),
+                 qPrintable(reopened.currentContent()));
+    }
+
+    void audioAndImageSourcesExposeMediaUrls()
+    {
+        DelayedHttpServer server;
+        QVERIFY(server.listen());
+        const QString base = server.baseUrl();
+
+        BookSource audio;
+        audio.raw.insert(QStringLiteral("bookSourceUrl"), base + QStringLiteral("/audio"));
+        audio.raw.insert(QStringLiteral("bookSourceName"), QStringLiteral("AUDIO"));
+        audio.raw.insert(QStringLiteral("bookSourceType"), 1);
+        audio.raw.insert(QStringLiteral("enabled"), true);
+        audio.raw.insert(QStringLiteral("ruleToc"), QVariantMap{
+            { QStringLiteral("chapterList"), QStringLiteral("$.chapters") },
+            { QStringLiteral("chapterName"), QStringLiteral("name") },
+            { QStringLiteral("chapterUrl"), QStringLiteral("url") } });
+        audio.raw.insert(QStringLiteral("ruleContent"), QVariantMap{
+            { QStringLiteral("content"), QStringLiteral("content") } });
+
+        BookSource image = audio;
+        image.raw.insert(QStringLiteral("bookSourceUrl"), base + QStringLiteral("/image"));
+        image.raw.insert(QStringLiteral("bookSourceName"), QStringLiteral("IMAGE"));
+        image.raw.insert(QStringLiteral("bookSourceType"), 2);
+        JsonStore::instance()->replaceSources({ audio, image });
+
+        server.route(QStringLiteral("/audio-book"), jsonBody(QVariantMap{
+            { QStringLiteral("chapters"), QVariantList{ QVariantMap{
+                { QStringLiteral("name"), QStringLiteral("第一话") },
+                { QStringLiteral("url"), QStringLiteral("/audio-ch1") } } } }
+        }));
+        server.route(QStringLiteral("/audio-ch1"), jsonBody(QVariantMap{
+            { QStringLiteral("content"), QStringLiteral("{\"url\": \"/media/ch1.mp3\"}") }
+        }));
+        server.route(QStringLiteral("/image-book"), jsonBody(QVariantMap{
+            { QStringLiteral("chapters"), QVariantList{ QVariantMap{
+                { QStringLiteral("name"), QStringLiteral("第一话") },
+                { QStringLiteral("url"), QStringLiteral("/image-ch1") } } } }
+        }));
+        server.route(QStringLiteral("/image-ch1"), jsonBody(QVariantMap{
+            { QStringLiteral("content"),
+              QStringLiteral("<div><img data-src=\"/img/1.jpg\"><img src=\"img2.png\"></div>") }
+        }));
+
+        auto makeBook = [&](const QString &path, const QString &origin, int type) {
+            Book b;
+            b.url = base + path;
+            b.tocUrl = b.url;
+            b.origin = base + origin;
+            b.originName = origin;
+            b.name = QStringLiteral("Media %1").arg(type);
+            b.type = type;
+            b.inShelf = true;
+            JsonStore::instance()->upsertBook(b);
+            return b;
+        };
+
+        AppController app;
+        const Book audioBook = makeBook(QStringLiteral("/audio-book"), QStringLiteral("/audio"), 1);
+        app.openBook(audioBook.url, audioBook.origin);
+        QTRY_COMPARE_WITH_TIMEOUT(app.currentChapterAudioUrl(),
+                                  base + QStringLiteral("/media/ch1.mp3"), 5000);
+        QVERIFY(app.currentChapterImages().isEmpty());
+
+        const Book imageBook = makeBook(QStringLiteral("/image-book"), QStringLiteral("/image"), 2);
+        app.openBook(imageBook.url, imageBook.origin);
+        QTRY_COMPARE_WITH_TIMEOUT(app.currentChapterImages().size(), 2, 5000);
+        const QStringList images = app.currentChapterImages();
+        QCOMPARE(images.at(0), base + QStringLiteral("/img/1.jpg"));
+        QCOMPARE(images.at(1), base + QStringLiteral("/img2.png"));
+        QVERIFY(app.currentChapterAudioUrl().isEmpty());
+    }
+
+    void readConfigPersistsScreenAndTypesetSettings()
+    {
+        {
+            ReadConfig rc;
+            rc.setKeepLight(4);
+            rc.setScreenOrientation(2);
+            rc.setTextSize(30);
+            rc.setLineSpacingExtra(20);
+            rc.save();
+        }
+        {
+            ReadConfig rc;
+            QCOMPARE(rc.keepLight(), 4);
+            QCOMPARE(rc.screenOrientation(), 2);
+            QCOMPARE(rc.textSize(), 30);
+            QCOMPARE(rc.lineSpacingExtra(), 20);
+        }
     }
 };
 

@@ -48,7 +48,10 @@ Page {
     readonly property int pageCount: pages.length
     property bool autoReading: false
     property bool searchOpen: false
+    property string pendingSearchText: ""   // 从选中文字跳到全文搜索时预填关键词
     property bool guideVisible: false      // 首次进入阅读的九宫格点击引导
+    property string selectParagraph: ""    // 长按选中的段落文本
+    property bool editOpen: false
     onSearchOpenChanged: if (searchOpen) searchPopup.open()
 
     // 翻页动画状态机
@@ -83,11 +86,14 @@ Page {
             guideTimer.restart()
         platform.setImmersive(rc.fullScreen)
         syncStatusBar()
+        applyScreenSettings()
         if (nav && nav.setWindowFullScreen)
             nav.setWindowFullScreen(rc.fullScreen)
     }
     Component.onDestruction: {
         app.endReading()
+        platform.setKeepLight(0)
+        platform.setScreenOrientation(0)
         platform.setImmersive(false)
         // 离开阅读页恢复应用默认状态栏（移动端顶栏主色）。
         platform.setStatusBarColor(uiPalette.primary)
@@ -97,6 +103,7 @@ Page {
     onVisibleChanged: {
         if (visible) {
             forceActiveFocus()
+            applyScreenSettings()
             if (nav && nav.setWindowFullScreen)
                 nav.setWindowFullScreen(rc.fullScreen)
         } else if (nav && nav.setWindowFullScreen) {
@@ -108,17 +115,36 @@ Page {
         else
             platform.setStatusBarColor(uiPalette.primary)
     }
-    Timer { id: guideTimer; interval: 650; onTriggered: if (!rc.guideShown) page.showGuide() }
+
+    // 阅读期间保持亮屏 / 锁定屏幕方向（对应 legado keep_light + screenOrientation）
+    function applyScreenSettings() {
+        if (!page.visible)
+            return
+        platform.setKeepLight(rc.keepLight)
+        platform.setScreenOrientation(rc.screenOrientation)
+    }
+    Connections {
+        target: rc
+        function onChanged() { if (page.visible) page.applyScreenSettings() }
+    }
+    Timer { id: guideTimer; interval: 650; onTriggered: if (!rc.guideShown && app.currentBookType === 0) page.showGuide() }
 
     // 音量键翻页（对应 legado volumeKeyPage，设置里可关；方向键翻页由下方 Keys.onPressed 统一处理）
     Keys.onVolumeUpPressed: {
-        if (rc.volumeKeyPage && menuSheet === 0 && !menuVisible) { page.turnPrev(); event.accepted = true }
+        if (app.currentBookType === 0 && rc.volumeKeyPage && menuSheet === 0 && !menuVisible) {
+            page.turnPrev(); event.accepted = true
+        }
     }
     Keys.onVolumeDownPressed: {
-        if (rc.volumeKeyPage && menuSheet === 0 && !menuVisible) { page.turnNext(); event.accepted = true }
+        if (app.currentBookType === 0 && rc.volumeKeyPage && menuSheet === 0 && !menuVisible) {
+            page.turnNext(); event.accepted = true
+        }
     }
 
     function repaginate() {
+        // 音频 / 图片书源不需要文本分页
+        if (app.currentBookType !== 0)
+            return
         if (pageArea.width <= 0 || pageArea.height <= 0)
             return
         pages = app.paginate(pageArea.width, pageArea.height)
@@ -204,12 +230,48 @@ Page {
         case 5: app.tts.prevParagraph(); break
         case 6: app.tts.nextParagraph(); break
         case 7: app.addBookmark(app.currentChapterTitle); break
-        case 8: app.setStatus("编辑正文即将支持"); break
+        case 8: page.openEditor(); break
         case 9: app.setStatus("替换净化始终生效"); break
         case 10: if (nav) nav.openToc(); break
-        case 11: page.searchOpen = true; break
+        case 11: page.pendingSearchText = ""; page.searchOpen = true; break
         case 12: toggleAutoRead(); break
         }
+    }
+
+    // 长按正文选段：y 为页面坐标；找不到时用 -1 表示整章
+    function paragraphAt(y) {
+        const lines = page.pages[page.pageIndex] || []
+        let acc = page.bodyTop
+        for (let i = 0; i < lines.length; ++i) {
+            const l = lines[i]
+            const h = (l.h || 0) + (l.sb || 0)
+            if (y >= acc && y <= acc + h)
+                return l.p === undefined ? -1 : l.p
+            acc += h
+        }
+        return -1
+    }
+
+    function openSelection(paragraph) {
+        const ps = app.chapterParagraphs()
+        let text = ""
+        if (paragraph >= 0 && paragraph < ps.length)
+            text = ps[paragraph]
+        if (!text || text.length === 0)
+            text = app.currentContent
+        if (!text || text.length === 0)
+            return
+        page.selectParagraph = text
+        selectDialog.open()
+    }
+
+    function openEditor() {
+        if (!app.currentContent || app.currentContent.length === 0) {
+            app.clearStatus()
+            return
+        }
+        page.editOpen = true
+        editDialog.open()
     }
 
     // ---- 首次点击区域引导 ----
@@ -335,6 +397,7 @@ Page {
     Item {
         id: pageArea
         anchors.fill: parent
+        visible: app.currentBookType === 0
 
         // 滚动模式：连续文本（拖拽由手势区统一接管，interactive 关闭）
         Flickable {
@@ -571,6 +634,18 @@ Page {
         }
     }
 
+    // 选中文本/编辑弹窗里的小按钮（阅读主题配色）
+    component ActionChip: Rectangle {
+        property string label: ""
+        signal clicked()
+        implicitWidth: 84
+        implicitHeight: 34
+        radius: 6
+        color: page.menuChip
+        Text { anchors.centerIn: parent; text: parent.label; color: page.menuFg; font.pixelSize: 13 }
+        MouseArea { anchors.fill: parent; onClicked: parent.clicked() }
+    }
+
     // 排版滑条（字号/字距/行距/段距/边距通用，- 滑条 + 值）
     component TypesetSlider: RowLayout {
         id: tsSlider
@@ -637,17 +712,42 @@ Page {
         readonly property real systemEdgeWidth: Qt.platform.os === "android"
                                                 ? Math.min(24, Math.max(16, page.width * 0.06)) : 0
         property bool fromSystemEdge: false
+        property bool longPressFired: false
+        property real pressX: 0
+        property real pressY: 0
+        Timer {
+            id: longPressTimer
+            interval: 520
+            repeat: false
+            onTriggered: {
+                if (page.menuVisible || page.menuSheet !== 0 || page.flipping)
+                    return
+                gesture.longPressFired = true
+                page.dragging = false
+                page.dragDelta = 0
+                if (page.scrollMode)
+                    page.openSelection(-1)
+                else
+                    page.openSelection(page.paragraphAt(gesture.pressY))
+            }
+        }
         onPressed: {
             page.dragStartX = mouse.x
             dragStartY = mouse.y
             pressContentY = scrollFlick.contentY
+            pressX = mouse.x
+            pressY = mouse.y
             page.dragDelta = 0
             page.dragging = true
+            longPressFired = false
+            longPressTimer.restart()
             fromSystemEdge = systemEdgeWidth > 0
                 && (mouse.x <= systemEdgeWidth || mouse.x >= page.width - systemEdgeWidth)
         }
         onPositionChanged: {
             if (!page.dragging) return
+            if (Math.abs(mouse.x - pressX) > 8 || Math.abs(mouse.y - pressY) > 8)
+                longPressTimer.stop()
             page.dragDelta = mouse.x - page.dragStartX
             if (page.scrollMode && page.menuSheet === 0 && !page.menuVisible) {
                 const maxY = Math.max(0, scrollFlick.contentHeight - scrollFlick.height)
@@ -670,6 +770,13 @@ Page {
             }
         }
         onReleased: {
+            longPressTimer.stop()
+            if (longPressFired) {
+                longPressFired = false
+                page.dragging = false
+                page.dragDelta = 0
+                return
+            }
             page.dragging = false
             const moved = Math.abs(page.dragDelta)
             if (page.scrollMode) {
@@ -732,6 +839,8 @@ Page {
         // 系统返回手势接管边缘滑动时会发 cancel 而不是 release，需要清掉拖拽态，
         // 否则下次按下前的 dragging 残留会让点击/翻页判断出错。
         onCanceled: {
+            longPressTimer.stop()
+            longPressFired = false
             page.dragging = false
             page.dragDelta = 0
             fromSystemEdge = false
@@ -758,6 +867,9 @@ Page {
             }
             return
         }
+        // 音频 / 图片模式由 MediaReader 接管按键（翻章按钮 / 播放控件）
+        if (app.currentBookType !== 0)
+            return
         if (event.key === Qt.Key_Right || event.key === Qt.Key_PageDown
             || event.key === Qt.Key_Space) page.turnNext()
         else if (event.key === Qt.Key_Left || event.key === Qt.Key_PageUp) page.turnPrev()
@@ -774,7 +886,7 @@ Page {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: Math.max(rc.paddingB, 16)
-        visible: !page.menuVisible && page.menuSheet === 0
+        visible: app.currentBookType === 0 && !page.menuVisible && page.menuSheet === 0
         Rectangle {
             visible: rc.showFooterLine
             anchors.top: parent.top
@@ -818,7 +930,7 @@ Page {
         anchors.right: parent.right
         anchors.top: parent.top
         height: Math.max(rc.paddingT, 16)
-        visible: !page.menuVisible && page.menuSheet === 0 && rc.showHeaderLine
+        visible: app.currentBookType === 0 && !page.menuVisible && page.menuSheet === 0 && rc.showHeaderLine
         Label {
             anchors.left: parent.left; anchors.leftMargin: rc.paddingH
             anchors.verticalCenter: parent.verticalCenter
@@ -983,6 +1095,7 @@ Page {
                         y: moreBtn.height
                         x: moreBtn.width - width
                         MenuItem { text: "添加书签"; onTriggered: app.addBookmark(app.currentChapterTitle) }
+                        MenuItem { text: "编辑正文"; onTriggered: page.openEditor() }
                         MenuItem { text: "跳转到本章开头"; onTriggered: { page.pageIndex = 0; page.updateProgress() } }
                         MenuItem { text: "全文搜索"; onTriggered: page.searchOpen = true }
                         MenuItem { text: "界面设置"; onTriggered: page.menuSheet = 1 }
@@ -1773,7 +1886,7 @@ Page {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: Math.min(400, page.height * 0.72)
+        height: Math.min(480, page.height * 0.86)
         visible: page.menuSheet === 3
         color: page.menuBg
         // 背景点击拦截：防止点中面板空白处时穿透到正文层关闭面板
@@ -1812,6 +1925,32 @@ Page {
                 Text { text: "音量键翻页"; color: page.menuFg; font.pixelSize: 13 }
                 Switch { checked: rc.volumeKeyPage; onToggled: rc.volumeKeyPage = checked }
                 Item { Layout.fillWidth: true }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "屏幕方向"; color: page.menuFg; font.pixelSize: 13 }
+                Item { Layout.fillWidth: true }
+                ComboBox {
+                    Layout.preferredWidth: 132
+                    Layout.preferredHeight: 34
+                    font.pixelSize: 12
+                    model: ["跟随系统", "竖屏", "横屏", "自动旋转", "反向竖屏"]
+                    currentIndex: rc.screenOrientation
+                    onActivated: rc.screenOrientation = index
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "保持亮屏"; color: page.menuFg; font.pixelSize: 13 }
+                Item { Layout.fillWidth: true }
+                ComboBox {
+                    Layout.preferredWidth: 132
+                    Layout.preferredHeight: 34
+                    font.pixelSize: 12
+                    model: ["默认", "1 分钟", "2 分钟", "3 分钟", "常亮"]
+                    currentIndex: rc.keepLight
+                    onActivated: rc.keepLight = index
+                }
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -1885,6 +2024,140 @@ Page {
         }
     }
 
+    // ---- 长按选段 / 正文编辑（对应 legado TextSelectedDialog + 正文编辑） ----
+    Dialog {
+        id: selectDialog
+        modal: true
+        title: "选择文本"
+        width: Math.min(560, page.width - 32)
+        background: Rectangle {
+            color: page.menuBg
+            radius: 10
+            border.color: page.menuChip
+            border.width: 1
+        }
+        contentItem: ColumnLayout {
+            spacing: 10
+            TextArea {
+                id: selArea
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(220, page.height * 0.32)
+                readOnly: true
+                selectByMouse: true
+                persistentSelection: true
+                wrapMode: TextEdit.WrapAnywhere
+                color: page.menuFg
+                font.pixelSize: 15
+                background: Rectangle { color: page.menuChip; radius: 6 }
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 3
+                columnSpacing: 8
+                rowSpacing: 8
+                ActionChip {
+                    label: "复制"; Layout.fillWidth: true
+                    onClicked: {
+                        const t = selArea.selectedText || selArea.text
+                        selArea.copy()
+                        page.selectParagraph = ""
+                        selectDialog.close()
+                        app.setStatus(t.length > 0 ? "已复制" : "没有选中文本")
+                    }
+                }
+                ActionChip {
+                    label: "分享"; Layout.fillWidth: true
+                    onClicked: {
+                        const t = selArea.selectedText || selArea.text
+                        if (platform.shareText(t, app.currentBookName))
+                            app.setStatus("已打开分享")
+                        selectDialog.close()
+                    }
+                }
+                ActionChip {
+                    label: "查词"; Layout.fillWidth: true
+                    onClicked: {
+                        const t = (selArea.selectedText || selArea.text).trim()
+                        if (t.length > 0)
+                            platform.openExternal("https://www.baidu.com/s?wd="
+                                                   + encodeURIComponent(t))
+                        selectDialog.close()
+                    }
+                }
+                ActionChip {
+                    label: "本书搜索"; Layout.fillWidth: true
+                    onClicked: {
+                        page.pendingSearchText = (selArea.selectedText || selArea.text).trim()
+                        selectDialog.close()
+                        page.searchOpen = true
+                    }
+                }
+                ActionChip {
+                    label: "编辑本章"; Layout.fillWidth: true
+                    onClicked: { selectDialog.close(); page.openEditor() }
+                }
+                ActionChip {
+                    label: "关闭"; Layout.fillWidth: true
+                    onClicked: selectDialog.close()
+                }
+            }
+        }
+        onOpened: {
+            selArea.text = page.selectParagraph
+            selArea.selectAll()
+            selArea.forceActiveFocus()
+        }
+    }
+
+    Dialog {
+        id: editDialog
+        modal: true
+        title: "编辑正文 · " + app.currentChapterTitle
+        width: Math.min(620, page.width - 24)
+        background: Rectangle {
+            color: page.menuBg
+            radius: 10
+            border.color: page.menuChip
+            border.width: 1
+        }
+        contentItem: ColumnLayout {
+            spacing: 10
+            TextArea {
+                id: editArea
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(420, page.height * 0.52)
+                wrapMode: TextEdit.WrapAnywhere
+                selectByMouse: true
+                color: page.menuFg
+                font.pixelSize: 15
+                background: Rectangle { color: page.menuChip; radius: 6 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                ActionChip {
+                    label: "取消"; implicitWidth: 72
+                    onClicked: editDialog.close()
+                }
+                ActionChip {
+                    label: "保存"; implicitWidth: 72
+                    onClicked: {
+                        if (app.saveCurrentChapterContent(editArea.text)) {
+                            editDialog.close()
+                            page.repaginateTimer.restart()
+                        }
+                    }
+                }
+            }
+        }
+        onOpened: {
+            editArea.text = app.currentRawContent()
+            editArea.forceActiveFocus()
+        }
+        onClosed: page.editOpen = false
+    }
+
     // ---- 全文搜索 ----
     Popup {
         id: searchPopup
@@ -1898,7 +2171,14 @@ Page {
             resultList.model = app.searchInBook(searchField.text.trim())
             resultList.searched = true
         }
-        onOpened: { searchField.text = ""; resultList.searched = false; resultList.model = [] }
+        onOpened: {
+            searchField.text = page.pendingSearchText || ""
+            resultList.searched = false
+            resultList.model = []
+            if (searchField.text.length > 0)
+                runSearch()
+            page.pendingSearchText = ""
+        }
         onClosed: page.searchOpen = false
         background: Rectangle { color: page.menuBg; radius: 8 }
         contentItem: ColumnLayout {
@@ -2042,28 +2322,40 @@ Page {
                 clip: true
                 spacing: 8
                 model: app.searchResults
+                // 搜索结果是逐源追加的；增量插入 + 复用委托，滚动时不再反复重建整表。
+                boundsBehavior: Flickable.StopAtBounds
+                reuseItems: true
+                cacheBuffer: 600
                 delegate: Rectangle {
+                    id: csItem
                     width: csList.width
-                    height: csCol.implicitHeight + 20
+                    height: 62
                     radius: 10
                     color: csMa.pressed ? page.menuFgSub : page.menuChip
                     border.color: page.menuChip
-                    ColumnLayout {
-                        id: csCol
-                        anchors.fill: parent; anchors.margins: 10
+                    // 固定行高 + 轻量 Text，避免每个委托都跑一遍 ColumnLayout 布局。
+                    Column {
+                        anchors.left: parent.left
+                        anchors.right: csBadge.left
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
                         spacing: 4
-                        Label {
+                        Text {
+                            width: parent.width
                             text: model.originName
                             color: page.menuFg; font.pixelSize: 14; font.bold: true
-                            elide: Text.ElideRight; Layout.fillWidth: true
+                            elide: Text.ElideRight
                         }
-                        Label {
+                        Text {
+                            width: parent.width
                             text: (model.author || "佚名") + (model.latest ? " · 最新：" + model.latest : "")
                             color: page.menuFgSub; font.pixelSize: 12
-                            elide: Text.ElideRight; Layout.fillWidth: true
+                            elide: Text.ElideRight
                         }
                     }
                     Rectangle {
+                        id: csBadge
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         anchors.rightMargin: 12
                         width: 44; height: 24; radius: 12
@@ -2192,6 +2484,20 @@ Page {
                 }
             }
         }
+    }
+
+    // 音频 / 图片书源：独立界面覆盖正文区
+    Loader {
+        id: mediaReader
+        anchors.fill: parent
+        active: app.currentBookType !== 0
+        visible: active
+        source: "MediaReader.qml"
+        onLoaded: item.nav = page.nav
+    }
+    Connections {
+        target: page
+        function onNavChanged() { if (mediaReader.item) mediaReader.item.nav = page.nav }
     }
 
     readonly property color topFg: page.menuFg

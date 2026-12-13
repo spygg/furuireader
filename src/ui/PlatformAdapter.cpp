@@ -86,6 +86,33 @@ void PlatformAdapter::openExternal(const QString &url) const
     QDesktopServices::openUrl(QUrl(url));
 }
 
+bool PlatformAdapter::shareText(const QString &text, const QString &title) const
+{
+    if (text.trimmed().isEmpty())
+        return false;
+#ifdef Q_OS_ANDROID
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return QJniObject::callStaticMethod<jboolean>(
+               "cn/furui/reader/FuruiActivity", "shareText",
+               "(Ljava/lang/String;Ljava/lang/String;)Z",
+               QJniObject::fromString(text).object<jstring>(),
+               QJniObject::fromString(title).object<jstring>())
+        == JNI_TRUE;
+#else
+    return QAndroidJniObject::callStaticMethod<jboolean>(
+               "cn/furui/reader/FuruiActivity", "shareText",
+               "(Ljava/lang/String;Ljava/lang/String;)Z",
+               QAndroidJniObject::fromString(text).object<jstring>(),
+               QAndroidJniObject::fromString(title).object<jstring>())
+        == JNI_TRUE;
+#endif
+#else
+    Q_UNUSED(title)
+    QGuiApplication::clipboard()->setText(text);
+    return true;
+#endif
+}
+
 QString PlatformAdapter::titleBarStyle() const
 {
 #if defined(Q_OS_MACOS) || defined(Q_OS_MAC)
@@ -189,6 +216,46 @@ void PlatformAdapter::setStatusBarColor(const QString &color)
 #endif
 #else
     Q_UNUSED(color)
+#endif
+}
+
+void PlatformAdapter::setKeepLight(int mode)
+{
+#ifdef Q_OS_ANDROID
+    const jint arg = jint(mode);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([arg] {
+        QJniObject::callStaticMethod<void>(
+            "cn/furui/reader/FuruiActivity", "setKeepLight", "(I)V", arg);
+    });
+#else
+    QtAndroid::runOnAndroidThread([arg] {
+        QAndroidJniObject::callStaticMethod<void>(
+            "cn/furui/reader/FuruiActivity", "setKeepLight", "(I)V", arg);
+    });
+#endif
+#else
+    Q_UNUSED(mode)
+#endif
+}
+
+void PlatformAdapter::setScreenOrientation(int mode)
+{
+#ifdef Q_OS_ANDROID
+    const jint arg = jint(mode);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([arg] {
+        QJniObject::callStaticMethod<void>(
+            "cn/furui/reader/FuruiActivity", "setScreenOrientation", "(I)V", arg);
+    });
+#else
+    QtAndroid::runOnAndroidThread([arg] {
+        QAndroidJniObject::callStaticMethod<void>(
+            "cn/furui/reader/FuruiActivity", "setScreenOrientation", "(I)V", arg);
+    });
+#endif
+#else
+    Q_UNUSED(mode)
 #endif
 }
 
