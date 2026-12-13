@@ -29,6 +29,7 @@
         <file>qml/ReaderPage.qml</file>
         <file>qml/MediaReader.qml</file>
         <file>qml/SettingsPage.qml</file>
+        <file>qml/UpdateDialog.qml</file>
         <file>qml/CachePage.qml</file>
         <file>qml/ReadingStatsPage.qml</file>
         <file>qml/SupportMePage.qml</file>

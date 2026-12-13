@@ -103,6 +103,7 @@ set(UI_FILES
     ui/qml/TocPage.qml
     ui/qml/ReaderPage.qml
     ui/qml/SettingsPage.qml
+    ui/qml/UpdateDialog.qml
     ui/qml/CachePage.qml
     ui/qml/ReadingStatsPage.qml
     ui/qml/SupportMePage.qml

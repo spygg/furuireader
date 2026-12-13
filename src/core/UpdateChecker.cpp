@@ -16,6 +16,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QUrl>
 
 #include <algorithm>
@@ -74,6 +75,17 @@ bool looksLikePackage(const QByteArray &head)
     return false;
 }
 
+QString humanSize(qint64 bytes)
+{
+    if (bytes <= 0)
+        return QString();
+    if (bytes >= 1024LL * 1024 * 1024)
+        return QStringLiteral("%1 GB").arg(bytes / (1024.0 * 1024 * 1024), 0, 'f', 1);
+    if (bytes >= 1024 * 1024)
+        return QStringLiteral("%1 MB").arg(bytes / (1024.0 * 1024), 0, 'f', 1);
+    return QStringLiteral("%1 KB").arg(bytes / 1024.0, 0, 'f', 0);
+}
+
 // 一轮并行测速的共享状态：pending 归零时按耗时排序出结论
 struct ProbeState {
     int pending = 0;
@@ -113,6 +125,60 @@ int compareVersions(const QString &a, const QString &b)
     return 0;
 }
 
+QString cleanReleaseNotes(const QString &raw)
+{
+    const QString fallback =
+        QStringLiteral("本次更新包含功能改进与问题修复，建议升级以获得最佳体验。");
+    if (raw.trimmed().isEmpty())
+        return fallback;
+
+    static const QRegularExpression linkRe(QStringLiteral("\\[([^\\]]*)\\]\\(([^)]*)\\)"));
+    static const QRegularExpression headingRe(QStringLiteral("^#{1,6}\\s*"));
+    static const QRegularExpression emphasisRe(QStringLiteral("[*_`]{1,3}"));
+
+    QString text = raw;
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    QStringList out;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (QString line : lines) {
+        line = line.trimmed();
+        if (line.isEmpty()) {
+            // 只保留一个空行，GitHub 正文里经常连续三四个换行
+            if (!out.isEmpty() && !out.last().isEmpty())
+                out << QString();
+            continue;
+        }
+        const QString lower = line.toLower();
+        // GitHub 自动生成的正文往往只有这一行，等于没写，整行丢掉
+        if (lower.contains(QStringLiteral("full changelog")))
+            continue;
+        if (lower == QStringLiteral("what's changed") || lower == QStringLiteral("## what's changed"))
+            continue;
+        line.replace(linkRe, QStringLiteral("\\1"));
+        line.remove(headingRe);
+        line.remove(emphasisRe);
+        line = line.trimmed();
+        if (line.isEmpty())
+            continue;
+        if (line.startsWith(QStringLiteral("- ")) || line.startsWith(QStringLiteral("* ")))
+            line = QStringLiteral("· ") + line.mid(2);
+        else if (line.startsWith(QStringLiteral("+ ")))
+            line = QStringLiteral("· ") + line.mid(2);
+        out << line;
+    }
+    while (!out.isEmpty() && out.last().isEmpty())
+        out.removeLast();
+
+    QString result = out.join(QLatin1Char('\n')).trimmed();
+    // 清洗后可能什么都不剩（例如只有一行 Full Changelog），这时给兜底文案
+    if (result.isEmpty())
+        return fallback;
+    constexpr int kMaxNotes = 900;
+    if (result.size() > kMaxNotes)
+        result = result.left(kMaxNotes).trimmed() + QStringLiteral("…");
+    return result;
+}
+
 UpdateChecker::UpdateChecker(QObject *parent)
     : QObject(parent), m_net(new QNetworkAccessManager(this))
 {
@@ -121,6 +187,11 @@ UpdateChecker::UpdateChecker(QObject *parent)
 QString UpdateChecker::currentVersion() const
 {
     return QString::fromLatin1(FURUI_READER_VERSION);
+}
+
+QString UpdateChecker::assetSizeText() const
+{
+    return humanSize(m_assetSize);
 }
 
 void UpdateChecker::setStatus(const QString &text)
@@ -177,11 +248,14 @@ void UpdateChecker::finishCheckFromJson(const QByteArray &data)
     if (tag.startsWith(QLatin1Char('v'), Qt::CaseInsensitive))
         tag.remove(0, 1);
     m_latestVersion = tag;
-    m_releaseNotes = root.value(QStringLiteral("body")).toString().trimmed();
+    // 正文先清洗成弹窗能直接读的纯文本，避免把 Markdown 星号和长链接原样显示
+    m_releaseNotes = cleanReleaseNotes(root.value(QStringLiteral("body")).toString());
+    m_releaseUrl = root.value(QStringLiteral("html_url")).toString();
 
     // 按平台挑资产：Android 取 apk（优先 arm64），桌面按平台后缀 + 平台关键字挑
     const QJsonArray assets = root.value(QStringLiteral("assets")).toArray();
     QString url, name;
+    qint64 size = 0;
     for (const QJsonValue &v : assets) {
         const QJsonObject a = v.toObject();
         const QString n = a.value(QStringLiteral("name")).toString();
@@ -195,6 +269,7 @@ void UpdateChecker::finishCheckFromJson(const QByteArray &data)
         if (name.isEmpty() || lower.contains(QStringLiteral("arm64"))) {
             name = n;
             url = u;
+            size = a.value(QStringLiteral("size")).toVariant().toLongLong();
         }
 #else
 #  if defined(Q_OS_WIN)
@@ -215,11 +290,13 @@ void UpdateChecker::finishCheckFromJson(const QByteArray &data)
         if (name.isEmpty() || (lower.contains(platformKey) && !name.toLower().contains(platformKey))) {
             name = n;
             url = u;
+            size = a.value(QStringLiteral("size")).toVariant().toLongLong();
         }
 #endif
     }
     m_assetName = name;
     m_assetUrl = url;
+    m_assetSize = size;
 
     if (compareVersions(m_latestVersion, currentVersion()) <= 0) {
         m_hasUpdate = false;

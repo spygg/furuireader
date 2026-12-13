@@ -22,7 +22,9 @@ public:
     Q_PROPERTY(bool hasUpdate READ hasUpdate NOTIFY stateChanged)
     Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY stateChanged)
     Q_PROPERTY(QString releaseNotes READ releaseNotes NOTIFY stateChanged)
+    Q_PROPERTY(QString releaseUrl READ releaseUrl NOTIFY stateChanged)
     Q_PROPERTY(QString assetName READ assetName NOTIFY stateChanged)
+    Q_PROPERTY(QString assetSizeText READ assetSizeText NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
     Q_PROPERTY(double progress READ progress NOTIFY stateChanged)
     Q_PROPERTY(bool installReady READ installReady NOTIFY stateChanged)
@@ -33,7 +35,9 @@ public:
     bool hasUpdate() const { return m_hasUpdate; }
     QString latestVersion() const { return m_latestVersion; }
     QString releaseNotes() const { return m_releaseNotes; }
+    QString releaseUrl() const { return m_releaseUrl; }
     QString assetName() const { return m_assetName; }
+    QString assetSizeText() const;
     QString statusText() const { return m_statusText; }
     double progress() const { return m_progress; }
     bool installReady() const { return !m_downloadedPath.isEmpty(); }
@@ -72,10 +76,12 @@ private:
     bool m_silentCheck = false;
     QString m_latestVersion;
     QString m_releaseNotes;
+    QString m_releaseUrl;
     QString m_assetName;
     QString m_assetUrl;
     QString m_statusText;
     QString m_downloadedPath;
+    qint64 m_assetSize = 0;
     double m_progress = 0;
     qint64 m_received = 0;
     qint64 m_total = 0;
@@ -83,3 +89,8 @@ private:
 
 // 版本号比较：1.2.3 与 v1.2.10 → 前者小；返回 >0 表示 a 更新
 int compareVersions(const QString &a, const QString &b);
+
+// Release 正文（Markdown）→ 弹窗里能直接读的纯文本：
+// 去掉 **强调**/# 标题/反引号、[文字](链接) 只留文字、丢掉 GitHub 自动生成的
+// 「Full Changelog: 链接」行，列表符号统一成「·」，空正文给兜底文案。
+QString cleanReleaseNotes(const QString &raw);

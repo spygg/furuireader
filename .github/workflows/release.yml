@@ -470,6 +470,12 @@ jobs:
       needs.manifest.result == 'success'
     runs-on: ubuntu-22.04
     steps:
+      # 需要完整历史才能算出「上一个 tag..本次 tag」的提交列表，用来写人话版更新说明
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
@@ -500,10 +506,50 @@ jobs:
           fi
           cat SHA256SUMS
 
+      # 人话版更新说明：GitHub 的 generate_release_notes 在提交少时只会给一行
+      # 「**Full Changelog**: …/compare/…」，应用内弹窗显示出来等于没内容。
+      # 这里按「上一个 tag..本次 tag」的提交标题自己拼，标题里的 type(scope): 前缀去掉。
+      - name: Build release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          # 不能用 `git tag --sort=-v:refname` 取上一个 tag：仓库里还有更老的 v1.0.0，
+          # 版本排序会把它排在最前，diff 就变成「v1.0.0..本次」了。
+          prev="$(git describe --tags --abbrev=0 --first-parent HEAD^ 2>/dev/null || true)"
+          echo "prev tag: ${prev:-(none)}"
+          {
+            echo "## 本次更新"
+            echo
+            if [ -n "$prev" ]; then
+              git log --no-merges --pretty='- %s' "$prev..HEAD" \
+                | sed -E 's/^- [a-z]+(\([^)]*\))?!?: /- /' \
+                | grep -v '^- 打 tag\|^- 发版' || true
+            else
+              git log --no-merges --pretty='- %s' HEAD | head -30 \
+                | sed -E 's/^- [a-z]+(\([^)]*\))?!?: /- /' || true
+            fi
+            echo
+            echo "## 安装包"
+            echo
+            echo "| 平台 | 文件 |"
+            echo "| --- | --- |"
+            echo "| Windows | FuruiReader-windows-x64.zip（解压后运行 FuruiReader.exe） |"
+            echo "| macOS | FuruiReader-macos-x86_64.zip |"
+            echo "| Linux | FuruiReader-linux-x86_64.AppImage（chmod +x 后运行） |"
+            echo "| Android | FuruiReader-android-arm64-v8a.apk |"
+            echo
+            if [ -n "$prev" ]; then
+              echo "完整比对：https://github.com/${{ github.repository }}/compare/${prev}...${GITHUB_REF_NAME}"
+            fi
+          } > release-notes.md
+          echo "---- release-notes.md ----"
+          cat release-notes.md
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: release-notes.md
           files: |
             release-assets/*/*.zip
             release-assets/*/*.AppImage
