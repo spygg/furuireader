@@ -35,6 +35,18 @@ public:
     static QVariantMap headersFromJson(const QString &text);
     static QString absoluteUrl(const QString &base, const QString &relative);
 
+    // 按域名注入书源 Cookie（legado CookieDao 等价物）：host -> "k=v; k=v"。
+    // 精确 host 优先，其次匹配父域（www.example.com 继承 example.com）。
+    static void setCookie(const QString &host, const QString &cookie);
+    static void removeCookie(const QString &host);
+    static QString cookieForUrl(const QString &url);
+    static QString hostOf(const QString &url);
+    // 从响应头 Set-Cookie 解析出可回写的 Cookie 串，供 WebView 登录后回写。
+    static QString cookieFromSetCookie(const QList<QByteArray> &setCookieHeaders,
+                                       const QString &url);
+    // 合并两个 Cookie 串（同名键以 second 覆盖），用于登录增量 Cookie 拼接。
+    static QString mergeCookies(const QString &base, const QString &extra);
+
 private:
     HttpClient();
     QNetworkAccessManager *m_nam;

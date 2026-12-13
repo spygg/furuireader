@@ -86,6 +86,12 @@ void PlatformAdapter::openExternal(const QString &url) const
     QDesktopServices::openUrl(QUrl(url));
 }
 
+QString PlatformAdapter::clipboardText() const
+{
+    QClipboard *clip = QGuiApplication::clipboard();
+    return clip ? clip->text() : QString();
+}
+
 bool PlatformAdapter::shareText(const QString &text, const QString &title) const
 {
     if (text.trimmed().isEmpty())
@@ -447,5 +453,75 @@ bool PlatformAdapter::sendFeedback(const QString &body, const QStringList &photo
     }
     emit feedbackResult(ok, msg);
     return ok;
+#endif
+}
+
+void PlatformAdapter::openLoginPage(const QString &url)
+{
+    if (url.trimmed().isEmpty())
+        return;
+#ifdef Q_OS_ANDROID
+    // 内嵌 WebView 登录：Java 侧启动 LoginActivity，登录后可通过 CookieManager 导出凭据。
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QJniObject::callStaticMethod<void>("cn/furui/reader/FuruiActivity", "openLoginPage",
+                                       "(Ljava/lang/String;)V",
+                                       QJniObject::fromString(url.trimmed()).object<jstring>());
+#else
+    QAndroidJniObject::callStaticMethod<void>("cn/furui/reader/FuruiActivity", "openLoginPage",
+                                              "(Ljava/lang/String;)V",
+                                              QAndroidJniObject::fromString(url.trimmed()).object<jstring>());
+#endif
+#else
+    openExternal(url.trimmed());
+#endif
+}
+
+bool PlatformAdapter::canCaptureLoginCookie() const
+{
+#ifdef Q_OS_ANDROID
+    return true;
+#else
+    return false;
+#endif
+}
+
+QString PlatformAdapter::loginCookies(const QString &url) const
+{
+#ifdef Q_OS_ANDROID
+    if (url.trimmed().isEmpty())
+        return QString();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QJniObject out = QJniObject::callStaticObjectMethod(
+        "cn/furui/reader/FuruiActivity", "loginCookies",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        QJniObject::fromString(url.trimmed()).object<jstring>());
+    return out.isValid() ? out.toString() : QString();
+#else
+    QAndroidJniObject out = QAndroidJniObject::callStaticObjectMethod(
+        "cn/furui/reader/FuruiActivity", "loginCookies",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        QAndroidJniObject::fromString(url.trimmed()).object<jstring>());
+    return out.isValid() ? out.toString() : QString();
+#endif
+#else
+    Q_UNUSED(url)
+    return QString();   // 桌面无 WebView 会话，走手动粘贴
+#endif
+}
+
+void PlatformAdapter::clearLoginCookies(const QString &url) const
+{
+#ifdef Q_OS_ANDROID
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QJniObject::callStaticMethod<void>("cn/furui/reader/FuruiActivity", "clearLoginCookies",
+                                       "(Ljava/lang/String;)V",
+                                       QJniObject::fromString(url.trimmed()).object<jstring>());
+#else
+    QAndroidJniObject::callStaticMethod<void>("cn/furui/reader/FuruiActivity", "clearLoginCookies",
+                                              "(Ljava/lang/String;)V",
+                                              QAndroidJniObject::fromString(url.trimmed()).object<jstring>());
+#endif
+#else
+    Q_UNUSED(url)
 #endif
 }

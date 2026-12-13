@@ -37,6 +37,7 @@ public:
     Q_INVOKABLE QString toFileUrl(const QString &path) const;
     Q_INVOKABLE QString localPath(const QString &url) const;
     Q_INVOKABLE void openExternal(const QString &url) const;
+    Q_INVOKABLE QString clipboardText() const;
     // 分享纯文本：Android 走系统分享面板；桌面复制到剪贴板。
     Q_INVOKABLE bool shareText(const QString &text, const QString &title = QString()) const;
 
@@ -64,10 +65,20 @@ public:
     // 阅读时屏幕方向：0 跟随系统 / 1 竖屏 / 2 横屏 / 3 自动旋转 / 4 反向竖屏；桌面 no-op。
     Q_INVOKABLE void setScreenOrientation(int mode);
 
+    // 书源登录：Android 启动内嵌 WebView 登录页，桌面用系统浏览器打开。
+    Q_INVOKABLE void openLoginPage(const QString &url);
+    // 是否支持内嵌 WebView 登录并自动导出 Cookie（Android=true，桌面=false）。
+    Q_INVOKABLE bool canCaptureLoginCookie() const;
+    // 导出 WebView 登录会话里指定 URL 的 Cookie（Android CookieManager）；桌面返回空串。
+    Q_INVOKABLE QString loginCookies(const QString &url) const;
+    // 清空 WebView 的登录会话 Cookie，便于重新登录。
+    Q_INVOKABLE void clearLoginCookies(const QString &url) const;
+
 signals:
     void batteryChanged();
     void insetsChanged();
     void feedbackResult(bool ok, const QString &message);
+    void loginPageFinished(const QString &url);
 
 private:
     qreal m_osSafeTop = 0;

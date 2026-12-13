@@ -140,6 +140,10 @@ public:
     // 自定义字体管理
     Q_INVOKABLE void importFont(const QString &filePath);
     Q_INVOKABLE void removeFont(const QString &path);
+    // 主题导入导出：JSON 单文件，包含当前日/夜间配色与排版参数
+    Q_INVOKABLE QString exportTheme() const;
+    Q_INVOKABLE bool importTheme(const QString &json);
+    Q_INVOKABLE bool importThemeFile(const QString &path);
     // 背景图 URL 归一化：Android content:// 由 Java 层复制到应用目录，桌面剥 file:/// 前缀
     Q_INVOKABLE QString normalizeBackgroundImage(const QString &url);
 

@@ -1532,6 +1532,30 @@ Page {
                     }
                     }
 
+                    // 主题导入导出：单个 JSON 文件，含日/夜间配色与排版参数。
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text { text: "主题文件"; color: page.menuFgSub; font.pixelSize: 11 }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            width: 84; height: 28; radius: 4; color: page.menuChip
+                            Text { anchors.centerIn: parent; text: "导入主题"; color: page.menuFg; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: themeDialog.open() }
+                        }
+                        Rectangle {
+                            width: 84; height: 28; radius: 4; color: page.menuChip
+                            Text { anchors.centerIn: parent; text: "导出主题"; color: page.menuFg; font.pixelSize: 12 }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    var ok = platform.shareText(rc.exportTheme(), "FuruiReader 主题")
+                                    app.setStatus(ok ? "主题 JSON 已复制/分享" : "主题导出失败")
+                                }
+                            }
+                        }
+                    }
+
                     // 亮度
                     RowLayout {
                         Layout.fillWidth: true; spacing: 8
@@ -2255,6 +2279,22 @@ Page {
             else if (fontDialog.fileUrls && fontDialog.fileUrls.length > 0)
                 p = fontDialog.fileUrls[0].toString()
             rc.importFont(p.replace("file:///", "").replace("file://", ""))
+        }
+    }
+
+    // ---- 主题导入 ----
+    FileDialog {
+        id: themeDialog
+        title: "选择主题 JSON 文件"
+        nameFilters: ["主题文件 (*.json)", "所有文件 (*)"]
+        onAccepted: {
+            var p = ""
+            if (themeDialog.selectedFiles && themeDialog.selectedFiles.length > 0)
+                p = themeDialog.selectedFiles[0].toString()
+            else if (themeDialog.fileUrls && themeDialog.fileUrls.length > 0)
+                p = themeDialog.fileUrls[0].toString()
+            p = p.replace(/^file:\/\/\//, "").replace(/^file:\/\//, "")
+            app.setStatus(rc.importThemeFile(p) ? "主题已导入" : "主题导入失败：不是有效的主题文件")
         }
     }
 

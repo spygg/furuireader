@@ -4,6 +4,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QStringList>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -57,11 +60,14 @@ QString LocalBook::defaultTocRegex()
                           ")[^\\n]{0,40}$");
 }
 
-QVector<Chapter> LocalBook::parseChapters(const QString &filePath, const QString &text)
+namespace {
+
+// 用一条规则切章。matched 表示至少命中一行；规则库按「命中且切出多章」
+// 判定成功，单条自定义正则只要命中即采用（保持旧行为）。
+QVector<Chapter> parseWithPattern(const QString &filePath, const QString &text,
+                                  const QString &pattern, bool *matched)
 {
     QVector<Chapter> chapters;
-    const QString pattern = Settings::string(QStringLiteral("localTocRegex"),
-                                             defaultTocRegex());
     QRegularExpression re(pattern);
     if (!re.isValid())
         re.setPattern(QStringLiteral("^第.{1,40}$"));
@@ -73,6 +79,8 @@ QVector<Chapter> LocalBook::parseChapters(const QString &filePath, const QString
             lineEnd = text.size();
         const QString line = text.mid(lineStart, lineEnd - lineStart).trimmed();
         if (line.size() <= 40 && re.match(line).hasMatch()) {
+            if (matched)
+                *matched = true;
             if (chapters.isEmpty() && lineStart > 0) {
                 Chapter intro;
                 intro.bookUrl = filePath;
@@ -96,18 +104,53 @@ QVector<Chapter> LocalBook::parseChapters(const QString &filePath, const QString
         }
         lineStart = lineEnd + 1;
     }
-    if (chapters.isEmpty()) {
-        Chapter c;
-        c.bookUrl = filePath;
-        c.index = 0;
-        c.title = QFileInfo(filePath).completeBaseName();
-        c.start = 0;
-        c.end = text.size();
-        c.url = QStringLiteral("local://0");
-        chapters << c;
-    } else {
+    if (!chapters.isEmpty())
         chapters.last().end = text.size();
+    return chapters;
+}
+
+} // namespace
+
+QVector<Chapter> LocalBook::parseChapters(const QString &filePath, const QString &text)
+{
+    // legado TxtTocRule 思路：规则库里按顺序尝试，取第一条能切出多章的规则；
+    // 都不命中再用单条 localTocRegex，最后兜底整本一章。
+    QStringList patterns;
+    const QJsonDocument doc = QJsonDocument::fromJson(
+        Settings::string(QStringLiteral("localTocRules")).toUtf8());
+    if (doc.isArray()) {
+        for (const QJsonValue &v : doc.array()) {
+            if (v.isString()) {
+                patterns << v.toString();
+            } else if (v.isObject()) {
+                const QString p = v.toObject().value(QStringLiteral("regex")).toString();
+                if (!p.isEmpty())
+                    patterns << p;
+            }
+        }
     }
+    patterns << Settings::string(QStringLiteral("localTocRegex"), defaultTocRegex());
+
+    QVector<Chapter> chapters;
+    for (int i = 0; i < patterns.size(); ++i) {
+        bool matched = false;
+        chapters = parseWithPattern(filePath, text, patterns.at(i), &matched);
+        if (!matched)
+            continue;
+        if (i < patterns.size() - 1 && chapters.size() < 2)
+            continue;   // 规则库里只切出一章，继续尝试下一条
+        return chapters;
+    }
+
+    Chapter c;
+    c.bookUrl = filePath;
+    c.index = 0;
+    c.title = QFileInfo(filePath).completeBaseName();
+    c.start = 0;
+    c.end = text.size();
+    c.url = QStringLiteral("local://0");
+    chapters.clear();
+    chapters << c;
     return chapters;
 }
 

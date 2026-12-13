@@ -23,6 +23,52 @@ Page {
     property string pendingText: ""
     property string pendingFile: ""
 
+    // 批量管理
+    property bool batchMode: false
+    property var selectedUrls: ({})
+    property int selectedCount: 0
+    property int checkVersion: 0
+    property string moveOneUrl: ""
+
+    function isSelected(url) { return !!selectedUrls[url] }
+    function toggleSelected(url) {
+        var m = Object.assign({}, selectedUrls)
+        if (m[url]) { delete m[url]; selectedCount = Math.max(0, selectedCount - 1) }
+        else { m[url] = true; selectedCount = selectedCount + 1 }
+        selectedUrls = m
+    }
+    function clearSelection() { selectedUrls = ({}); selectedCount = 0 }
+    function selectAllVisible() {
+        var m = selectedUrls
+        var n = 0
+        for (var i = 0; i < app.sources.count; ++i) {
+            var it = app.sources.get(i)
+            if (it && it.url) { m[it.url] = true }
+        }
+        // recount
+        n = 0
+        for (var k in m) if (m[k]) n++
+        selectedUrls = m
+        selectedCount = n
+    }
+    function selectedUrlList() {
+        var out = []
+        for (var k in selectedUrls) if (selectedUrls[k]) out.push(k)
+        return out
+    }
+    function checkResultText(url) {
+        var _v = checkVersion
+        var r = app.sourceCheckResult(url)
+        if (!r || !r.message) return ""
+        return r.message
+    }
+    function checkResultOk(url) {
+        var _v = checkVersion
+        var r = app.sourceCheckResult(url)
+        return !!(r && r.ok)
+    }
+
+
     function beginFileImport(path) {
         if (!path || path.length === 0)
             return
@@ -66,6 +112,7 @@ Page {
 
     Connections {
         target: app
+        function onSourceCheckChanged() { page.checkVersion++ }
         // 网络导入 + worker 解析 + 排队提交都完成后才收起动画。
         function onStatusChanged() {
             if (!page.importing)
@@ -167,6 +214,21 @@ Page {
                 }
                 background: Rectangle { color: "transparent" }
             }
+            Button {
+                id: batchBtn
+                text: page.compact ? "" : (page.batchMode ? "完成" : "批量")
+                flat: true
+                onClicked: {
+                    page.batchMode = !page.batchMode
+                    if (!page.batchMode) page.clearSelection()
+                }
+                contentItem: RowLayout {
+                    spacing: 6
+                    GlyphIcon { name: "settings"; size: 17; color: barText }
+                    Text { visible: batchBtn.text.length > 0; text: batchBtn.text; color: barText; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter }
+                }
+                background: Rectangle { color: "transparent" }
+            }
             Rectangle {
                 radius: 11; height: 22; implicitWidth: 58
                 color: platform.isMobile ? Qt.rgba(1,1,1,0.18) : uiPalette.primaryLight
@@ -180,9 +242,91 @@ Page {
         }
     }
 
+    // 书源分组筛选与管理（对应 legado 书源分组）
+    Rectangle {
+        id: groupBar
+        anchors.top: bar.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 46
+        color: uiPalette.surface
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 14
+            anchors.rightMargin: 14
+            spacing: 10
+            Text {
+                text: "分组"
+                color: uiPalette.text
+                font.pixelSize: 13
+            }
+            ComboBox {
+                id: groupBox
+                Layout.fillWidth: true
+                Layout.maximumWidth: 320
+                font.pixelSize: 13
+                model: app.sourceGroupCounts
+                textRole: "label"
+                valueRole: "name"
+                function syncIndex() {
+                    for (let i = 0; i < app.sourceGroupCounts.length; ++i) {
+                        if ((app.sourceGroupCounts[i].name || "") === app.sourceGroup) {
+                            currentIndex = i
+                            return
+                        }
+                    }
+                    currentIndex = 0
+                }
+                Component.onCompleted: syncIndex()
+                onActivated: {
+                    app.sourceGroup = (app.sourceGroupCounts[index].name || "")
+                    syncIndex()
+                }
+                delegate: ItemDelegate {
+                    width: groupBox.width
+                    contentItem: Text {
+                        text: (modelData.label || "全部") + "  (" + modelData.count + ")"
+                        color: uiPalette.text
+                        font.pixelSize: 13
+                        elide: Text.ElideRight
+                    }
+                    highlighted: groupBox.highlightedIndex === index
+                }
+                contentItem: Text {
+                    leftPadding: 10
+                    text: groupBox.displayText
+                    color: uiPalette.text
+                    font.pixelSize: 13
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                }
+            }
+            Item { Layout.fillWidth: true }
+            Rectangle {
+                width: 52; height: 28; radius: 4
+                color: uiPalette.surface2
+                border.color: uiPalette.border
+                Text {
+                    anchors.centerIn: parent
+                    text: "管理"
+                    color: uiPalette.text
+                    font.pixelSize: 12
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: groupDialog.openFor()
+                }
+            }
+        }
+        Connections {
+            target: app
+            function onSourceGroupsChanged() { groupBox.syncIndex() }
+        }
+    }
+
     Rectangle {
         id: importPanel
-        anchors.top: bar.bottom
+        anchors.top: groupBar.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         height: 142
@@ -225,7 +369,7 @@ Page {
 
     Rectangle {
         id: urlPanel
-        anchors.top: bar.bottom
+        anchors.top: groupBar.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         height: 108
@@ -267,7 +411,7 @@ Page {
 
     ListView {
         id: list
-        anchors.top: bar.bottom
+        anchors.top: groupBar.bottom
         // 两个面板高度不同且可能有一帧同时可见（按钮里先开一个再关另一个），
         // 这里用数值 topMargin 取较高者；直接比较 anchor line 会得到
         // “Unable to assign double to QQuickAnchorLine”，列表顶部会失效。
@@ -279,8 +423,9 @@ Page {
         }
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: parent.bottom
+        anchors.bottom: batchBar.visible ? batchBar.top : parent.bottom
         anchors.margins: 12
+        anchors.bottomMargin: batchBar.visible ? 8 : 12
         clip: true
         spacing: 8
         model: app.sources
@@ -289,13 +434,27 @@ Page {
             height: 76
             radius: 8
             color: uiPalette.surface
-            border.color: uiPalette.border
+            border.color: page.batchMode && page.isSelected(model.url) ? uiPalette.primary : uiPalette.border
             border.width: 1
 
+            MouseArea {
+                anchors.fill: parent
+                enabled: page.batchMode
+                onClicked: page.toggleSelected(model.url)
+                z: 0
+            }
             RowLayout {
                 anchors.fill: parent
                 anchors.margins: 11
                 spacing: 10
+                z: 1
+
+                CheckBox {
+                    visible: page.batchMode
+                    checked: page.isSelected(model.url)
+                    onClicked: page.toggleSelected(model.url)
+                }
+
                 Rectangle {
                     Layout.preferredWidth: 36; Layout.fillHeight: true
                     radius: 6
@@ -320,12 +479,21 @@ Page {
                         color: uiPalette.subText; font.pixelSize: 11
                         elide: Text.ElideRight; Layout.fillWidth: true
                     }
+                    Label {
+                        visible: page.checkResultText(model.url).length > 0
+                        text: page.checkResultText(model.url)
+                        color: page.checkResultOk(model.url) ? "#2e7d32" : "#c62828"
+                        font.pixelSize: 10
+                        elide: Text.ElideRight; Layout.fillWidth: true
+                    }
                 }
                 Switch {
+                    visible: !page.batchMode
                     checked: model.enabled
                     onToggled: app.setSourceEnabled(model.url, checked)
                 }
                 Item {
+                    visible: !page.batchMode
                     Layout.preferredWidth: 34
                     Layout.fillHeight: true
                     GlyphIcon { anchors.centerIn: parent; name: "more"; size: 18; color: uiPalette.subText }
@@ -338,6 +506,7 @@ Page {
                     }
                 }
             }
+
         }
     }
 
@@ -395,6 +564,22 @@ Page {
     Menu {
         id: sourceMenu
         MenuItem {
+            text: "校验书源"
+            onTriggered: {
+                if (page.menuRow >= 0)
+                    app.checkSources([app.sources.get(page.menuRow).url])
+            }
+        }
+        MenuItem {
+            text: "移到分组..."
+            onTriggered: {
+                if (page.menuRow < 0) return
+                moveOneUrl = app.sources.get(page.menuRow).url
+                moveGroupField.text = app.sources.get(page.menuRow).group || ""
+                moveGroupDialog.open()
+            }
+        }
+        MenuItem {
             text: "规则调试"
             onTriggered: {
                 var info = page.menuRow >= 0 ? app.sources.get(page.menuRow) : ({})
@@ -413,7 +598,142 @@ Page {
 
     SourceEditDialog { id: sourceEditor }
     SourceDebugDialog { id: sourceDebugger }
+    SourceGroupDialog { id: groupDialog }
 
+
+    Rectangle {
+        id: batchBar
+        visible: page.batchMode
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: visible ? 112 : 0
+        color: uiPalette.surface
+        border.color: uiPalette.border
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 6
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    text: "已选 " + page.selectedCount + " / " + app.sources.count
+                    color: uiPalette.subText
+                    font.pixelSize: 12
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "全选"
+                    flat: true
+                    onClicked: page.selectAllVisible()
+                }
+                Button {
+                    text: "清空"
+                    flat: true
+                    onClicked: page.clearSelection()
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Button {
+                    text: "启用"
+                    enabled: page.selectedCount > 0
+                    onClicked: app.setSourcesEnabled(page.selectedUrlList(), true)
+                }
+                Button {
+                    text: "禁用"
+                    enabled: page.selectedCount > 0
+                    onClicked: app.setSourcesEnabled(page.selectedUrlList(), false)
+                }
+                Button {
+                    text: "移到分组"
+                    enabled: page.selectedCount > 0
+                    onClicked: {
+                        moveOneUrl = ""
+                        moveGroupField.text = app.sourceGroup === "" ? "" : app.sourceGroup
+                        moveGroupDialog.open()
+                    }
+                }
+                Button {
+                    text: page.selectedCount > 0 ? "校验所选" : "校验分组"
+                    onClicked: {
+                        if (page.selectedCount > 0) {
+                            app.checkSources(page.selectedUrlList())
+                        } else {
+                            var urls = []
+                            for (var i = 0; i < app.sources.count; ++i) {
+                                var it = app.sources.get(i)
+                                if (it && it.url) urls.push(it.url)
+                            }
+                            app.checkSources(urls)
+                        }
+                    }
+                }
+                Button {
+                    text: "删除"
+                    enabled: page.selectedCount > 0
+                    onClicked: {
+                        app.removeSources(page.selectedUrlList())
+                        page.clearSelection()
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: moveGroupDialog
+        title: page.moveOneUrl.length > 0 ? "移动到分组" : "批量移动到分组"
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, page.width - 40)
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 8
+            Label {
+                text: page.moveOneUrl.length > 0 ? "为所选书源设置分组（留空表示移出分组）" : "为已选 " + page.selectedCount + " 个书源设置分组（留空表示移出分组）"
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+                color: uiPalette.subText
+                font.pixelSize: 12
+            }
+            ComboBox {
+                id: moveGroupPreset
+                Layout.fillWidth: true
+                editable: false
+                model: {
+                    var arr = [""]
+                    var gs = app.sourceGroups
+                    for (var i = 0; i < gs.length; ++i) arr.push(gs[i])
+                    return arr
+                }
+                displayText: currentText === "" ? "(无分组)" : currentText
+                onActivated: moveGroupField.text = currentText
+            }
+            TextField {
+                id: moveGroupField
+                Layout.fillWidth: true
+                placeholderText: "分组名，可用逗号分隔多个分组"
+                selectByMouse: true
+            }
+        }
+
+        onAccepted: {
+            var g = moveGroupField.text.trim()
+            if (page.moveOneUrl.length > 0)
+                app.moveSourcesToGroup([page.moveOneUrl], g)
+            else
+                app.moveSourcesToGroup(page.selectedUrlList(), g)
+            page.moveOneUrl = ""
+        }
+    }
     // Android 上直接选文件导入（SAF），不必手动输入路径。
     FileDialog {
         id: sourceFileDialog

@@ -1,5 +1,6 @@
 #pragma once
 #include "Types.h"
+#include <QTimer>
 #include <QVector>
 
 // 轻量 JSON 持久化：P0 用与 legado 同构的 JSON 文件替代 Room，
@@ -16,6 +17,9 @@ public:
     void removeBook(const QString &url);
     void moveBookToFront(const QString &url);
     void saveBooks();
+    // 阅读进度等高频写入用防抖落盘，避免翻页/换源时同步重写整本 books.json。
+    void scheduleSaveBooks();
+    void flushBooks();
     // 备份恢复：整体替换数据集
     void replaceBooks(const QVector<Book> &books) { m_books = books; saveBooks(); }
     void replaceSources(const QVector<BookSource> &sources) { m_sources = sources; saveSources(); }
@@ -25,7 +29,10 @@ public:
     void addSources(const QVector<BookSource> &list);
     bool updateSource(const QString &url, const QVariantMap &raw);
     void setSourceEnabled(const QString &url, bool enabled);
+    void setSourcesEnabled(const QStringList &urls, bool enabled);
+    void setSourcesGroup(const QStringList &urls, const QString &group);
     void removeSource(const QString &url);
+    void removeSources(const QStringList &urls);
     void saveSources();
     QString sourcesJson() const;
 
@@ -70,4 +77,5 @@ private:
     QVector<RssArticle> m_rssArticles;
     QStringList m_searchHistory;
     QVector<ReadingStat> m_readStats;
+    QTimer m_booksSaveTimer;
 };

@@ -4,6 +4,7 @@
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
 #endif
+#include <QColor>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -238,6 +239,85 @@ void ReadConfig::syncVolumeKeyToJava()
                                QStringLiteral("sVolumeKeyPage").toUtf8().constData(),
                                jboolean(m_volumeKeyPage));
 #endif
+}
+
+QString ReadConfig::exportTheme() const
+{
+    QJsonObject root;
+    root.insert(QStringLiteral("format"), QStringLiteral("FuruiReaderTheme"));
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("name"), m_themeName);
+    root.insert(QStringLiteral("bg"), m_bg);
+    root.insert(QStringLiteral("text"), m_text);
+    root.insert(QStringLiteral("nightBg"), m_nightBg);
+    root.insert(QStringLiteral("nightText"), m_nightText);
+    root.insert(QStringLiteral("textSize"), m_textSize);
+    root.insert(QStringLiteral("titleSize"), m_titleSize);
+    root.insert(QStringLiteral("textBold"), m_textBold);
+    root.insert(QStringLiteral("letterSpacing"), m_letterSpacing);
+    root.insert(QStringLiteral("lineSpacingExtra"), m_lineSpacingExtra);
+    root.insert(QStringLiteral("paragraphSpacing"), m_paragraphSpacing);
+    root.insert(QStringLiteral("paragraphIndent"), m_paragraphIndent);
+    root.insert(QStringLiteral("paddingH"), m_paddingH);
+    root.insert(QStringLiteral("paddingB"), m_paddingB);
+    root.insert(QStringLiteral("paddingT"), m_paddingT);
+    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
+}
+
+bool ReadConfig::importTheme(const QString &json)
+{
+    const QJsonDocument doc = QJsonDocument::fromJson(json.trimmed().toUtf8());
+    if (!doc.isObject())
+        return false;
+    const QJsonObject root = doc.object();
+    auto colorAt = [&root](const char *key) {
+        const QString c = root.value(QLatin1String(key)).toString().trimmed();
+        return QColor(c).isValid() ? c : QString();
+    };
+    const QString bg = colorAt("bg");
+    const QString fg = colorAt("text");
+    // 至少要有完整的日间配色，避免导入半截 JSON 后正文变透明/不可读。
+    if (bg.isEmpty() || fg.isEmpty())
+        return false;
+    m_bg = bg;
+    m_text = fg;
+    const QString nightBg = colorAt("nightBg");
+    const QString nightText = colorAt("nightText");
+    if (!nightBg.isEmpty())
+        m_nightBg = nightBg;
+    if (!nightText.isEmpty())
+        m_nightText = nightText;
+    const QString name = root.value(QStringLiteral("name")).toString().trimmed();
+    if (!name.isEmpty())
+        m_themeName = name;
+
+    auto intAt = [&root](const char *key, int current, int lo, int hi) {
+        const QJsonValue v = root.value(QLatin1String(key));
+        return v.isDouble() ? qBound(lo, v.toInt(), hi) : current;
+    };
+    m_textSize = intAt("textSize", m_textSize, 12, 60);
+    m_titleSize = intAt("titleSize", m_titleSize, 0, 80);
+    m_textBold = intAt("textBold", m_textBold, 0, 2);
+    if (root.value(QStringLiteral("letterSpacing")).isDouble())
+        m_letterSpacing = qBound(0.0, root.value(QStringLiteral("letterSpacing")).toDouble(), 10.0);
+    m_lineSpacingExtra = intAt("lineSpacingExtra", m_lineSpacingExtra, 0, 100);
+    m_paragraphSpacing = intAt("paragraphSpacing", m_paragraphSpacing, 0, 100);
+    m_paragraphIndent = intAt("paragraphIndent", m_paragraphIndent, 0, 4);
+    m_paddingH = intAt("paddingH", m_paddingH, 0, 120);
+    m_paddingB = intAt("paddingB", m_paddingB, 0, 120);
+    m_paddingT = intAt("paddingT", m_paddingT, 0, 120);
+
+    save();
+    emit changed();
+    return true;
+}
+
+bool ReadConfig::importThemeFile(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    return importTheme(QString::fromUtf8(file.readAll()));
 }
 
 QString ReadConfig::normalizeBackgroundImage(const QString &url)

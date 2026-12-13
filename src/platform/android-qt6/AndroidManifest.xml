@@ -54,6 +54,14 @@
                 android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
         </activity>
 
+        <!-- 书源登录：内嵌 WebView 完成登录（含验证码），完成后导出 Cookie -->
+        <activity
+            android:name="cn.furui.reader.LoginActivity"
+            android:label="书源登录"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="false" />
+
         <!-- 在线升级：把 files 目录里的 APK 以 content:// 形式共享给系统安装器 -->
         <provider
             android:name="androidx.core.content.FileProvider"

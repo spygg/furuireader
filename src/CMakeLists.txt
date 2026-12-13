@@ -97,6 +97,7 @@ set(UI_FILES
     ui/qml/SourcePage.qml
     ui/qml/SourceEditDialog.qml
     ui/qml/SourceDebugDialog.qml
+    ui/qml/SourceGroupDialog.qml
     ui/qml/ReplaceRulePage.qml
     ui/qml/BookDetailPage.qml
     ui/qml/TocPage.qml

@@ -1,5 +1,8 @@
 #include "AppController.h"
+#include "HttpClient.h"
 #include "JsonStore.h"
+#include "LocalBook.h"
+#include "Paginator.h"
 #include "ReadConfig.h"
 #include "Settings.h"
 
@@ -8,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QHostAddress>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -46,10 +50,16 @@ public:
                 if (query >= 0)
                     path.truncate(query);
                 m_requestedPaths.append(path);
+                m_lastMethod = QString::fromLatin1(parts.isEmpty() ? QByteArray() : parts.first());
+                const int headerEnd = buffer.indexOf("\r\n\r\n");
+                m_lastHeaders = headerEnd >= 0 ? buffer.left(headerEnd) : QByteArray();
+                m_lastBody = headerEnd >= 0 ? buffer.mid(headerEnd + 4) : QByteArray();
 
                 const QByteArray body = m_responses.value(path, QByteArrayLiteral("{}"));
                 const int delayMs = m_delays.value(path, 0);
-                QByteArray response = QByteArrayLiteral("HTTP/1.1 200 OK\r\n")
+                const int status = m_statusCodes.value(path, 200);
+                QByteArray response = QByteArrayLiteral("HTTP/1.1 ")
+                        + QByteArray::number(status) + QByteArrayLiteral(" OK\r\n")
                         + QByteArrayLiteral("Content-Type: application/json\r\n")
                         + QByteArrayLiteral("Content-Length: ")
                         + QByteArray::number(body.size())
@@ -82,13 +92,25 @@ public:
         m_delays.insert(path, delayMs);
     }
 
+    void routeStatus(const QString &path, int status)
+    {
+        m_statusCodes.insert(path, status);
+    }
+
     QStringList requestedPaths() const { return m_requestedPaths; }
     QStringList sentPaths() const { return m_sentPaths; }
+    QString lastMethod() const { return m_lastMethod; }
+    QByteArray lastBody() const { return m_lastBody; }
+    QByteArray lastHeaders() const { return m_lastHeaders; }
 
 private:
     QTcpServer m_server;
     QHash<QString, QByteArray> m_responses;
     QHash<QString, int> m_delays;
+    QHash<QString, int> m_statusCodes;
+    QString m_lastMethod;
+    QByteArray m_lastBody;
+    QByteArray m_lastHeaders;
     QStringList m_requestedPaths;
     QStringList m_sentPaths;
 };
@@ -432,6 +454,128 @@ private slots:
         QVERIFY(app.currentChapterAudioUrl().isEmpty());
     }
 
+    void sourceGroupFilterNarrowsModel()
+    {
+        auto makeSource = [](const QString &url, const QString &group) {
+            BookSource s;
+            s.raw.insert(QStringLiteral("bookSourceUrl"), url);
+            s.raw.insert(QStringLiteral("bookSourceName"), url);
+            s.raw.insert(QStringLiteral("bookSourceGroup"), group);
+            return s;
+        };
+        JsonStore::instance()->replaceSources({
+            makeSource(QStringLiteral("https://example.com/a"), QStringLiteral("玄幻")),
+            makeSource(QStringLiteral("https://example.com/b"), QStringLiteral("都市,玄幻")),
+            makeSource(QStringLiteral("https://example.com/c"), QString())
+        });
+
+        AppController app;
+        QCOMPARE(app.sources()->rowCount(), 3);
+        QVERIFY(app.sourceGroups().contains(QStringLiteral("玄幻")));
+        QVERIFY(app.sourceGroups().contains(QStringLiteral("都市")));
+
+        app.setSourceGroup(QStringLiteral("玄幻"));
+        QCOMPARE(app.sources()->rowCount(), 2);
+
+        app.setSourceGroup(QStringLiteral("都市"));
+        QCOMPARE(app.sources()->rowCount(), 1);
+        QCOMPARE(app.sources()->get(0).value(QStringLiteral("url")).toString(),
+                 QStringLiteral("https://example.com/b"));
+
+        app.setSourceGroup(QString());
+        QCOMPARE(app.sources()->rowCount(), 3);
+
+        const QVariantList counts = app.sourceGroupCounts();
+        QCOMPARE(counts.first().toMap().value(QStringLiteral("count")).toInt(), 3);
+        bool foundFantasy = false;
+        for (const QVariant &v : counts) {
+            const QVariantMap m = v.toMap();
+            if (m.value(QStringLiteral("name")).toString() == QStringLiteral("玄幻")) {
+                QCOMPARE(m.value(QStringLiteral("count")).toInt(), 2);
+                foundFantasy = true;
+            }
+        }
+        QVERIFY(foundFantasy);
+    }
+
+    void sourceGroupManagementSyncsSources()
+    {
+        auto makeSource = [](const QString &url, const QString &group) {
+            BookSource s;
+            s.raw.insert(QStringLiteral("bookSourceUrl"), url);
+            s.raw.insert(QStringLiteral("bookSourceName"), url);
+            s.raw.insert(QStringLiteral("bookSourceGroup"), group);
+            return s;
+        };
+        const QString urlA = QStringLiteral("https://example.com/a");
+        const QString urlB = QStringLiteral("https://example.com/b");
+        const QString urlC = QStringLiteral("https://example.com/c");
+        JsonStore::instance()->replaceSources({
+            makeSource(urlA, QStringLiteral("玄幻")),
+            makeSource(urlB, QStringLiteral("都市,玄幻")),
+            makeSource(urlC, QString())
+        });
+
+        AppController app;
+        QCOMPARE(app.sources()->rowCount(), 3);
+
+        // 新建空分组：没有书源也要出现在列表和计数里。
+        app.createSourceGroup(QStringLiteral("空分组"));
+        QVERIFY(app.sourceGroups().contains(QStringLiteral("空分组")));
+        bool foundEmpty = false;
+        for (const QVariant &v : app.sourceGroupCounts()) {
+            const QVariantMap m = v.toMap();
+            if (m.value(QStringLiteral("name")).toString() == QStringLiteral("空分组")) {
+                QCOMPARE(m.value(QStringLiteral("count")).toInt(), 0);
+                foundEmpty = true;
+            }
+        }
+        QVERIFY(foundEmpty);
+
+        // 筛选后可见行 0 对应完整列表第 2 行（b）：按行号编辑必须命中可见书源。
+        app.setSourceGroup(QStringLiteral("都市"));
+        QCOMPARE(app.sources()->rowCount(), 1);
+        QCOMPARE(app.sources()->get(0).value(QStringLiteral("url")).toString(), urlB);
+        QCOMPARE(app.sourceFields(0).value(QStringLiteral("bookSourceUrl")).toString(), urlB);
+        QVERIFY(app.saveSourceFields(0, QVariantMap{
+            { QStringLiteral("bookSourceName"), QStringLiteral("RENAMED") } }));
+        for (const BookSource &s : JsonStore::instance()->sources()) {
+            if (s.url() == urlB)
+                QCOMPARE(s.name(), QStringLiteral("RENAMED"));
+            else
+                QVERIFY(s.name() != QStringLiteral("RENAMED"));
+        }
+
+        // 重命名：所有书源里的旧组名都替换，同源的其它分组保留。
+        app.renameSourceGroup(QStringLiteral("玄幻"), QStringLiteral("仙侠"));
+        QVERIFY(app.sourceGroups().contains(QStringLiteral("仙侠")));
+        QVERIFY(!app.sourceGroups().contains(QStringLiteral("玄幻")));
+        for (const BookSource &s : JsonStore::instance()->sources()) {
+            if (s.url() == urlB)
+                QCOMPARE(s.group(), QStringLiteral("都市,仙侠"));
+        }
+        QCOMPARE(app.sourceGroup(), QStringLiteral("都市"));
+        QCOMPARE(app.sources()->rowCount(), 1);
+
+        // 重命名当前筛选的分组：筛选名跟随，列表保持。
+        app.setSourceGroup(QStringLiteral("仙侠"));
+        QCOMPARE(app.sources()->rowCount(), 2);
+        app.renameSourceGroup(QStringLiteral("仙侠"), QStringLiteral("奇幻"));
+        QCOMPARE(app.sourceGroup(), QStringLiteral("奇幻"));
+        QCOMPARE(app.sources()->rowCount(), 2);
+
+        // 删除：从所有书源移除并清空当前筛选。
+        app.removeSourceGroup(QStringLiteral("奇幻"));
+        QVERIFY(!app.sourceGroups().contains(QStringLiteral("奇幻")));
+        QCOMPARE(app.sourceGroup(), QString());
+        QCOMPARE(app.sources()->rowCount(), 3);
+        for (const BookSource &s : JsonStore::instance()->sources())
+            QVERIFY(!s.group().contains(QStringLiteral("奇幻")));
+
+        app.removeSourceGroup(QStringLiteral("都市"));
+        app.removeSourceGroup(QStringLiteral("空分组"));
+    }
+
     void readConfigPersistsScreenAndTypesetSettings()
     {
         {
@@ -449,6 +593,298 @@ private slots:
             QCOMPARE(rc.textSize(), 30);
             QCOMPARE(rc.lineSpacingExtra(), 20);
         }
+    }
+
+    void readConfigThemeRoundTrip()
+    {
+        ReadConfig src;
+        src.setTextSize(34);
+        src.setLineSpacingExtra(9);
+        src.setParagraphIndent(3);
+        const QString json = src.exportTheme();
+        QVERIFY(json.contains(QStringLiteral("FuruiReaderTheme")));
+
+        ReadConfig dst;
+        QVERIFY(dst.importTheme(json));
+        QCOMPARE(dst.textSize(), 34);
+        QCOMPARE(dst.lineSpacingExtra(), 9);
+        QCOMPARE(dst.paragraphIndent(), 3);
+
+        // 非主题 JSON / 缺配色：拒绝导入且不破坏现有配置。
+        const int before = dst.textSize();
+        QVERIFY(!dst.importTheme(QStringLiteral("{\"textSize\": 50}")));
+        QCOMPARE(dst.textSize(), before);
+        QVERIFY(!dst.importTheme(QStringLiteral("not json")));
+        QCOMPARE(dst.textSize(), before);
+    }
+
+    void paginateLongChapterStaysWithinFrameBudget()
+    {
+        // 换源/翻页会同步触发整章排版。测宽按字符缓存 + 字体只注册一次后，
+        // 长章首排也应远低于肉眼可感知的卡顿阈值。
+        QString content;
+        const QString para = QStringLiteral(
+            "这是用于验证长章排版性能的中文段落，包含标点符号，用来覆盖避头点处理逻辑。");
+        for (int i = 0; i < 260; ++i)
+            content += para + QStringLiteral("第%1段。").arg(i) + QChar(0x000A);
+
+        TypesetParams params;
+        QElapsedTimer timer;
+        timer.start();
+        const QVector<ReaderPageData> pages = Paginator::paginate(
+            QStringLiteral("性能测试章节"), content, params, QSizeF(420, 760));
+        const qint64 firstMs = timer.elapsed();
+        QVERIFY(pages.size() > 1);
+        QVERIFY2(firstMs < 400,
+                 qPrintable(QStringLiteral("first pagination blocked %1 ms").arg(firstMs)));
+
+        timer.restart();
+        Paginator::paginate(QStringLiteral("性能测试章节"), content, params, QSizeF(420, 760));
+        const qint64 cachedMs = timer.elapsed();
+        QVERIFY2(cachedMs <= firstMs + 50,
+                 qPrintable(QStringLiteral("cached pagination %1 ms vs first %2 ms")
+                                .arg(cachedMs).arg(firstMs)));
+    }
+
+    void searchKeywordBlockAndReplace()
+    {
+        DelayedHttpServer server;
+        QVERIFY(server.listen());
+        QJsonArray array;
+        QJsonObject source;
+        source.insert(QStringLiteral("bookSourceUrl"), server.baseUrl());
+        source.insert(QStringLiteral("bookSourceName"), QStringLiteral("KEYWORD SOURCE"));
+        source.insert(QStringLiteral("bookSourceType"), 0);
+        source.insert(QStringLiteral("enabled"), true);
+        source.insert(QStringLiteral("searchUrl"),
+                      server.baseUrl() + QStringLiteral("/search?key={{key}}"));
+        array.append(source);
+        JsonStore::instance()->replaceSources(QVector<BookSource>());
+        QVector<BookSource> sources;
+        for (const QJsonValue &v : array)
+            sources.append(BookSource::fromMap(v.toObject().toVariantMap()));
+        JsonStore::instance()->addSources(sources);
+        AppController app;
+
+        const QString cfg = QStringLiteral(
+            "{\"block\":[\"禁书\"],\"replace\":[{\"from\":\"缩写\",\"to\":\"完整书名\"}]}");
+        QVERIFY(app.setSearchKeywordConfig(cfg));
+        QVERIFY(app.searchKeywordConfig().contains(QStringLiteral("完整书名")));
+
+        app.search(QStringLiteral("禁书"));
+        QCOMPARE(app.statusMessage(), QStringLiteral("搜索词已被屏蔽"));
+        QVERIFY(server.requestedPaths().isEmpty());
+
+        app.search(QStringLiteral("缩写"));
+        QCOMPARE(app.statusMessage(), QStringLiteral("搜索中：完整书名"));
+        QTRY_VERIFY_WITH_TIMEOUT(!server.requestedPaths().isEmpty(), 3000);
+
+        Settings::setValue(QStringLiteral("searchKeywordConfig"), QString());
+    }
+
+    void localTocRulesLibraryPicksFirstMultiChapterRule()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.path() + QStringLiteral("/book.txt");
+        const QString text = QStringLiteral(
+            "开头文字\n卷一 风云\n第一章 起点\n正文一\n第二章 转折\n正文二\n第三章 终点\n正文三");
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(text.toUtf8());
+        f.close();
+
+        Settings::setValue(QStringLiteral("localTocRules"), QString());
+        const QVector<Chapter> before = LocalBook::parseChapters(path, text);
+        QVERIFY(before.size() >= 1);
+
+        // 第一条规则不命中 → 自动尝试下一条，按「第X章」切出开头+3 章。
+        const QString rules = QStringLiteral(
+            "[{\"name\":\"无匹配\",\"regex\":\"^ZZZ$\"},{\"name\":\"章\",\"regex\":\"^第.{1,20}$\"}]");
+        Settings::setValue(QStringLiteral("localTocRules"), rules);
+        const QVector<Chapter> after = LocalBook::parseChapters(path, text);
+        QVERIFY(after.size() >= 4);
+        QCOMPARE(after.at(0).title, QStringLiteral("开头"));
+        QVERIFY(after.at(1).title.startsWith(QStringLiteral("第一章")));
+
+        // 换成能切出多章的「卷」规则，应优先采用规则库而不是单条 localTocRegex。
+        Settings::setValue(QStringLiteral("localTocRules"),
+                           QStringLiteral("[{\"name\":\"卷\",\"regex\":\"^卷.\"}]"));
+        const QVector<Chapter> byVolume = LocalBook::parseChapters(path, text);
+        QCOMPARE(byVolume.size(), 2);
+        QVERIFY(byVolume.at(1).title.startsWith(QStringLiteral("卷一")));
+        Settings::setValue(QStringLiteral("localTocRules"), QString());
+    }
+
+    void coverGenerationAndImport()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppController app;
+        const QString bookUrl = QStringLiteral("https://example.com/cover-book");
+
+        const QString generated = app.createGeneratedCover(bookUrl, QStringLiteral("测"),
+                                                            QStringLiteral("#336699"));
+        QVERIFY(!generated.isEmpty());
+        QVERIFY(QFile::exists(generated));
+        const QImage solid(generated);
+        QCOMPARE(solid.size(), QSize(300, 400));
+        QCOMPARE(solid.pixelColor(0, 0), QColor(QStringLiteral("#336699")));
+
+        const QString source = dir.path() + QStringLiteral("/source.png");
+        QImage raw(600, 400, QImage::Format_RGB32);
+        raw.fill(Qt::red);
+        QVERIFY(raw.save(source, "PNG"));
+        const QString cropped = app.importCoverImage(bookUrl, source, 1.0, 0.0, 0.0);
+        QVERIFY(!cropped.isEmpty());
+        const QImage out(cropped);
+        QCOMPARE(out.size(), QSize(300, 400));
+        QCOMPARE(out.pixelColor(150, 200), QColor(Qt::red));
+    }
+
+    void webdavBackupAndRestore()
+    {
+        DelayedHttpServer server;
+        QVERIFY(server.listen());
+        const QString path = QStringLiteral("/dav/furui-backup.json");
+        server.route(path, QByteArrayLiteral("{}"));
+
+        JsonStore::instance()->replaceSources(QVector<BookSource>());
+        AppController app;
+        const QVariantMap cfg = {
+            {QStringLiteral("url"), server.baseUrl() + QStringLiteral("/dav")},
+            {QStringLiteral("user"), QStringLiteral("tester")},
+            {QStringLiteral("password"), QStringLiteral("secret")},
+            {QStringLiteral("path"), QStringLiteral("furui-backup.json")}
+        };
+        QVERIFY(app.setWebdavConfig(cfg));
+        QCOMPARE(app.webdavConfig().value(QStringLiteral("user")).toString(),
+                 QStringLiteral("tester"));
+
+        Book book;
+        book.url = QStringLiteral("https://example.com/webdav-book");
+        book.name = QStringLiteral("WebDAV 测试书");
+        JsonStore::instance()->replaceBooks({book});
+
+        app.webdavBackup();
+        QTRY_VERIFY_WITH_TIMEOUT(app.statusMessage().startsWith(QStringLiteral("WebDAV 备份成功")),
+                                 5000);
+        QCOMPARE(server.lastMethod(), QStringLiteral("PUT"));
+        const QJsonDocument uploaded = QJsonDocument::fromJson(server.lastBody());
+        QVERIFY(uploaded.isObject());
+        QVERIFY(uploaded.object().contains(QStringLiteral("books")));
+
+        server.route(path, server.lastBody());
+        JsonStore::instance()->replaceBooks(QVector<Book>());
+        QVERIFY(JsonStore::instance()->books().isEmpty());
+
+        app.webdavRestore();
+        QTRY_VERIFY_WITH_TIMEOUT(app.statusMessage().startsWith(QStringLiteral("已从 WebDAV 恢复")),
+                                 5000);
+        QVERIFY(JsonStore::instance()->findBook(book.url) != nullptr);
+
+        server.routeStatus(path, 404);
+        app.testWebdav();
+        QTRY_VERIFY_WITH_TIMEOUT(app.statusMessage().contains(QStringLiteral("连接成功")), 5000);
+        QVERIFY(app.statusMessage().contains(QStringLiteral("尚无备份")));
+    }
+
+    void cookieJarHostMatching()
+    {
+        HttpClient::setCookie(QStringLiteral("example.com"), QStringLiteral("a=1; b=2"));
+        QCOMPARE(HttpClient::cookieForUrl(QStringLiteral("https://example.com/search")),
+                 QStringLiteral("a=1; b=2"));
+        QCOMPARE(HttpClient::cookieForUrl(QStringLiteral("https://www.example.com/x")),
+                 QStringLiteral("a=1; b=2"));
+        QCOMPARE(HttpClient::cookieForUrl(QStringLiteral("https://a.b.example.com/x")),
+                 QStringLiteral("a=1; b=2"));
+        // 子域精确值优先于父域
+        HttpClient::setCookie(QStringLiteral("m.example.com"), QStringLiteral("c=3"));
+        QCOMPARE(HttpClient::cookieForUrl(QStringLiteral("https://m.example.com/x")),
+                 QStringLiteral("c=3"));
+        QCOMPARE(HttpClient::cookieForUrl(QStringLiteral("https://other.example.com/x")),
+                 QStringLiteral("a=1; b=2"));
+        // 不同主域不串味
+        QVERIFY(HttpClient::cookieForUrl(QStringLiteral("https://evil-example.com/x")).isEmpty());
+        HttpClient::removeCookie(QStringLiteral("example.com"));
+        HttpClient::removeCookie(QStringLiteral("m.example.com"));
+    }
+
+    void cookieMergeAndSetCookieParse()
+    {
+        const QString merged = HttpClient::mergeCookies(
+            QStringLiteral("a=1; b=2"), QStringLiteral("b=9; c=3"));
+        QVERIFY(merged.contains(QStringLiteral("a=1")));
+        QVERIFY(merged.contains(QStringLiteral("b=9")));   // extra 覆盖 base
+        QVERIFY(!merged.contains(QStringLiteral("b=2")));
+        QVERIFY(merged.contains(QStringLiteral("c=3")));
+
+        const QString parsed = HttpClient::cookieFromSetCookie(
+            {QByteArrayLiteral("sid=abc; Path=/; HttpOnly"),
+             QByteArrayLiteral("token=xyz; Path=/"),
+             QByteArrayLiteral("gone=; Max-Age=0")},
+            QStringLiteral("https://example.com/"));
+        QVERIFY(parsed.contains(QStringLiteral("sid=abc")));
+        QVERIFY(parsed.contains(QStringLiteral("token=xyz")));
+        QVERIFY(!parsed.contains(QStringLiteral("gone")));
+    }
+
+    void sourceCookieInjectedIntoRequests()
+    {
+        DelayedHttpServer server;
+        QVERIFY(server.listen());
+        server.route(QStringLiteral("/search"), QByteArrayLiteral("[]"));
+
+        QVariantMap raw;
+        raw.insert(QStringLiteral("bookSourceUrl"), server.baseUrl());
+        raw.insert(QStringLiteral("bookSourceName"), QStringLiteral("登录源"));
+        raw.insert(QStringLiteral("searchUrl"),
+                   server.baseUrl() + QStringLiteral("/search?key={{key}}"));
+        raw.insert(QStringLiteral("cookie"), QStringLiteral("session=logged-in; uid=7"));
+        JsonStore::instance()->replaceSources({BookSource::fromMap(raw)});
+
+        AppController app;
+        QCOMPARE(app.sourceCookie(0), QStringLiteral("session=logged-in; uid=7"));
+        QCOMPARE(app.sourceLoginUrl(0), QString());
+
+        app.search(QStringLiteral("测试"));
+        QTRY_VERIFY_WITH_TIMEOUT(!server.requestedPaths().isEmpty(), 3000);
+        const QByteArray headers = server.lastHeaders().toLower();
+        QVERIFY(headers.contains("cookie:"));
+        QVERIFY(headers.contains("session=logged-in"));
+
+        // 编辑 Cookie 后立即生效（下次请求带上新值）
+        QVERIFY(app.setSourceCookie(0, QStringLiteral("session=refreshed")));
+        QCOMPARE(app.sourceCookie(0), QStringLiteral("session=refreshed"));
+        app.search(QStringLiteral("测试2"));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            server.lastHeaders().toLower().contains("session=refreshed"), 3000);
+
+        QVERIFY(app.clearSourceCookie(0));
+        QVERIFY(app.sourceCookie(0).isEmpty());
+    }
+
+    void testSourceLoginAsync()
+    {
+        DelayedHttpServer server;
+        QVERIFY(server.listen());
+        server.route(QStringLiteral("/login"), QByteArrayLiteral("<html>ok</html>"));
+
+        QVariantMap raw;
+        raw.insert(QStringLiteral("bookSourceUrl"), server.baseUrl());
+        raw.insert(QStringLiteral("bookSourceName"), QStringLiteral("登录源"));
+        raw.insert(QStringLiteral("loginUrl"), server.baseUrl() + QStringLiteral("/login"));
+        JsonStore::instance()->replaceSources({BookSource::fromMap(raw)});
+
+        AppController app;
+        QCOMPARE(app.sourceLoginUrl(0), server.baseUrl() + QStringLiteral("/login"));
+        QSignalSpy spy(&app, &AppController::sourceLoginTested);
+        app.testSourceLogin(0, QStringLiteral("vc=1234"));
+        QTRY_VERIFY_WITH_TIMEOUT(!spy.isEmpty(), 3000);
+        QCOMPARE(spy.first().at(0).toInt(), 200);
+        // 成功探测后 extraCookie 自动合并写回书源
+        QVERIFY(app.sourceCookie(0).contains(QStringLiteral("vc=1234")));
+        QVERIFY(server.lastHeaders().toLower().contains("vc=1234"));
     }
 };
 

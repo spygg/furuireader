@@ -1,6 +1,7 @@
 #include "JsonStore.h"
 #include "Settings.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -8,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 
 JsonStore::JsonStore()
 {
@@ -16,6 +18,14 @@ JsonStore::JsonStore()
     loadRss();
     loadSearchHistory();
     loadReadStats();
+    m_booksSaveTimer.setSingleShot(true);
+    m_booksSaveTimer.setInterval(600);
+    QObject::connect(&m_booksSaveTimer, &QTimer::timeout,
+                     [] { JsonStore::instance()->saveBooks(); });
+    if (QCoreApplication::instance()) {
+        QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
+                         [] { JsonStore::instance()->flushBooks(); });
+    }
 }
 
 JsonStore *JsonStore::instance()
@@ -53,10 +63,22 @@ void JsonStore::loadBooks()
 
 void JsonStore::saveBooks()
 {
+    m_booksSaveTimer.stop();
     QJsonArray arr;
     for (const Book &b : m_books)
         arr.append(QJsonObject::fromVariantMap(b.toMap()));
     writeArray(Settings::filePath(QStringLiteral("books.json")), arr);
+}
+
+void JsonStore::scheduleSaveBooks()
+{
+    m_booksSaveTimer.start();
+}
+
+void JsonStore::flushBooks()
+{
+    if (m_booksSaveTimer.isActive())
+        saveBooks();
 }
 
 Book *JsonStore::findBook(const QString &url)
@@ -81,7 +103,7 @@ void JsonStore::upsertBook(const Book &book)
     } else {
         m_books.append(book);
     }
-    saveBooks();
+    scheduleSaveBooks();
 }
 
 void JsonStore::removeBook(const QString &url)
@@ -89,7 +111,7 @@ void JsonStore::removeBook(const QString &url)
     for (int i = 0; i < m_books.size(); ++i) {
         if (m_books.at(i).url == url) {
             m_books.removeAt(i);
-            saveBooks();
+            scheduleSaveBooks();
             return;
         }
     }
@@ -181,6 +203,41 @@ void JsonStore::setSourceEnabled(const QString &url, bool enabled)
     }
 }
 
+void JsonStore::setSourcesEnabled(const QStringList &urls, bool enabled)
+{
+    if (urls.isEmpty())
+        return;
+    const QSet<QString> set = QSet<QString>(urls.begin(), urls.end());
+    bool changed = false;
+    for (BookSource &s : m_sources) {
+        if (set.contains(s.url()) && s.enabled() != enabled) {
+            s.setEnabled(enabled);
+            changed = true;
+        }
+    }
+    if (changed)
+        saveSources();
+}
+
+void JsonStore::setSourcesGroup(const QStringList &urls, const QString &group)
+{
+    if (urls.isEmpty())
+        return;
+    const QSet<QString> set = QSet<QString>(urls.begin(), urls.end());
+    const QString g = group.trimmed();
+    bool changed = false;
+    for (BookSource &s : m_sources) {
+        if (!set.contains(s.url()))
+            continue;
+        if (s.group() == g)
+            continue;
+        s.raw.insert(QStringLiteral("bookSourceGroup"), g);
+        changed = true;
+    }
+    if (changed)
+        saveSources();
+}
+
 void JsonStore::removeSource(const QString &url)
 {
     for (int i = 0; i < m_sources.size(); ++i) {
@@ -189,6 +246,24 @@ void JsonStore::removeSource(const QString &url)
             saveSources();
             return;
         }
+    }
+}
+
+void JsonStore::removeSources(const QStringList &urls)
+{
+    if (urls.isEmpty())
+        return;
+    const QSet<QString> set = QSet<QString>(urls.begin(), urls.end());
+    const int before = m_sources.size();
+    QVector<BookSource> kept;
+    kept.reserve(m_sources.size());
+    for (const BookSource &s : m_sources) {
+        if (!set.contains(s.url()))
+            kept.append(s);
+    }
+    if (kept.size() != before) {
+        m_sources = kept;
+        saveSources();
     }
 }
 

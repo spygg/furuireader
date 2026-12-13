@@ -22,6 +22,7 @@
         <file>qml/SourcePage.qml</file>
         <file>qml/SourceEditDialog.qml</file>
         <file>qml/SourceDebugDialog.qml</file>
+        <file>qml/SourceGroupDialog.qml</file>
         <file>qml/ReplaceRulePage.qml</file>
         <file>qml/BookDetailPage.qml</file>
         <file>qml/TocPage.qml</file>

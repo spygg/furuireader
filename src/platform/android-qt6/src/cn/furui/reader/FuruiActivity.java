@@ -33,6 +33,56 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
     private static boolean sDarkStatusIcons = true;
     // 当前 Activity 引用，供 Qt 侧静态方法使用（content URI 复制等）
     public static Activity sActivity;
+    // 最近一次 WebView 登录的 URL（登录页 finish 前记录，供 Cookie 导出定位域名）。
+    public static String sLastLoginUrl = null;
+
+    // 启动内嵌 WebView 登录页；登录成功后由 LoginActivity 写 CookieManager 并回调这里。
+    public static void openLoginPage(final String url)
+    {
+        if (sActivity == null || url == null || url.length() == 0)
+            return;
+        sLastLoginUrl = url;
+        sActivity.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    Intent intent = new Intent(sActivity, LoginActivity.class);
+                    intent.putExtra("url", url);
+                    sActivity.startActivity(intent);
+                } catch (Exception e) {
+                    // 登录页启动失败不影响主流程，用户仍可在浏览器登录后手动粘贴 Cookie
+                }
+            }
+        });
+    }
+
+    // 导出指定 URL 的 WebView Cookie（CookieManager 是进程级共享，登录页写入后这里可读）。
+    public static String loginCookies(String url)
+    {
+        try {
+            if (url == null || url.length() == 0)
+                url = sLastLoginUrl;
+            if (url == null || url.length() == 0)
+                return "";
+            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+            return cm.getCookie(url);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    // 清空指定 URL 域名下的登录 Cookie，便于重新登录。
+    public static void clearLoginCookies(String url)
+    {
+        try {
+            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+            if (url != null && url.length() > 0)
+                cm.setCookie(url, null);
+            else if (sLastLoginUrl != null)
+                cm.setCookie(sLastLoginUrl, null);
+        } catch (Throwable t) {
+            // ignore
+        }
+    }
 
     @Override
     public void onCreate(android.os.Bundle savedInstanceState)
@@ -395,7 +445,7 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
             if (in == null)
                 return "";
             name = name.replace('\\', '_').replace('/', '_');
-            if (!name.contains('.'))
+            if (!name.contains("."))
                 name += ".txt";
             File dir = new File(sActivity.getFilesDir(), "imports");
             if (!dir.exists())

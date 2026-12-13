@@ -6,17 +6,76 @@
 #include <QTextLayout>
 #include <QDebug>
 #include <QTextOption>
+#include <QHash>
+
+namespace {
+
+// 自定义字体只需向 QFontDatabase 注册一次。此前每次分页都会
+// addApplicationFont（重复读文件 + 注册，且字体 id 无法回收），
+// 换源/翻页时是明显的同步卡顿点。
+QString cachedFontFamily(const QString &path)
+{
+    static QHash<QString, QString> familyByPath;
+    auto it = familyByPath.constFind(path);
+    if (it != familyByPath.constEnd())
+        return it.value();
+    QString family;
+    if (!path.isEmpty() && QFile::exists(path)) {
+        const int id = QFontDatabase::addApplicationFont(path);
+        if (id >= 0) {
+            const QStringList fams = QFontDatabase::applicationFontFamilies(id);
+            if (!fams.isEmpty())
+                family = fams.first();
+        }
+    }
+    familyByPath.insert(path, family);
+    return family;
+}
+
+// 按字符缓存字体测宽结果。原实现对每个字都调用一次
+// QFontMetricsF::horizontalAdvance(QString(ch))，一章几千字就是几千次；
+// 表按字体签名复用，只有新出现的字符才真正测宽。
+struct AdvanceEntry {
+    QHash<ushort, double> widths;
+    double em = 0.0;
+};
+
+bool isWidePunctuation(ushort u)
+{
+    return (u >= 0x2018 && u <= 0x201F) || u == 0x2026
+        || (u >= 0x3000 && u <= 0x303F) || (u >= 0xFF00 && u <= 0xFFEF);
+}
+
+QString fontSignature(const QFont &font)
+{
+    return QStringLiteral("%1|%2|%3|%4|%5|%6")
+        .arg(font.family()).arg(font.pixelSize()).arg(font.weight())
+        .arg(font.bold()).arg(font.italic()).arg(font.letterSpacing());
+}
+
+AdvanceEntry &advanceEntry(const QFont &font)
+{
+    static QHash<QString, AdvanceEntry> tables;
+    const QString key = fontSignature(font);
+    auto it = tables.find(key);
+    if (it == tables.end()) {
+        // 自定义字体数量有限，避免异常情况下无限增长。
+        if (tables.size() >= 16)
+            tables.clear();
+        it = tables.insert(key, AdvanceEntry());
+    }
+    return it.value();
+}
+
+} // namespace
 
 QFont Paginator::buildFont(const TypesetParams &p)
 {
     QFont font;
     if (!p.fontPath.isEmpty() && QFile::exists(p.fontPath)) {
-        const int id = QFontDatabase::addApplicationFont(p.fontPath);
-        if (id >= 0) {
-            const QStringList fams = QFontDatabase::applicationFontFamilies(id);
-            if (!fams.isEmpty())
-                font.setFamily(fams.first());
-        }
+        const QString family = cachedFontFamily(p.fontPath);
+        if (!family.isEmpty())
+            font.setFamily(family);
     }
     font.setPixelSize(p.textSize);
     if (p.textBold == 1)
@@ -52,13 +111,19 @@ QVector<QPair<QString, double>> wrapParagraph(const QString &text, const QFont &
     // 而 QML Text 渲染时是整角（1em），用 QTextLayout 会在行末多塞一两个字，
     // 结果最后一个字被挤出正文区、只显示半个。这里统一按「中文标点 = 1em」计算。
     QFontMetricsF fm(font);
-    const double em = qMax(fm.horizontalAdvance(QChar(0x5BBE)), double(font.pixelSize()));
+    AdvanceEntry &entry = advanceEntry(font);
+    if (entry.em <= 0.0)
+        entry.em = qMax(fm.horizontalAdvance(QChar(0x5BBE)), double(font.pixelSize()));
+    const double em = entry.em;
     auto advanceOf = [&](QChar ch) {
         const ushort u = ch.unicode();
+        auto it = entry.widths.constFind(u);
+        if (it != entry.widths.constEnd())
+            return it.value();
         double w = fm.horizontalAdvance(QString(ch));
-        if ((u >= 0x2018 && u <= 0x201F) || u == 0x2026
-            || (u >= 0x3000 && u <= 0x303F) || (u >= 0xFF00 && u <= 0xFFEF))
+        if (isWidePunctuation(u))
             w = qMax(w, em);
+        entry.widths.insert(u, w);
         return w;
     };
     // 避头点：这些标点不能出现在行首

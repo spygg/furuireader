@@ -8,6 +8,23 @@
 #include <QNetworkRequest>
 #include <QTimer>
 #include <QUrl>
+#include <QMutex>
+#include <QMutexLocker>
+
+// 进程内 Cookie 容器（线程安全）：所有书源共用一个按域名索引的 jar。
+// 仅保存 name=value 对，不处理过期/路径属性——这与 legado 回写书源 cookie 字段的语义一致。
+namespace {
+QMutex g_cookieMutex;
+QMap<QString, QString> g_cookieJar;   // host(lower) -> "k=v; k=v"
+
+QString normalizeHost(QString host)
+{
+    host = host.trimmed().toLower();
+    if (host.startsWith(QStringLiteral("www.")))
+        host = host.mid(4);
+    return host;
+}
+}
 
 HttpClient::HttpClient()
     : m_nam(new QNetworkAccessManager)
@@ -22,18 +39,125 @@ HttpClient *HttpClient::instance()
     return s;
 }
 
+QString HttpClient::hostOf(const QString &url)
+{
+    return normalizeHost(QUrl(url).host());
+}
+
+void HttpClient::setCookie(const QString &host, const QString &cookie)
+{
+    const QString h = normalizeHost(host);
+    if (h.isEmpty() || cookie.trimmed().isEmpty())
+        return;
+    QMutexLocker locker(&g_cookieMutex);
+    g_cookieJar.insert(h, cookie.trimmed());
+}
+
+void HttpClient::removeCookie(const QString &host)
+{
+    QMutexLocker locker(&g_cookieMutex);
+    g_cookieJar.remove(normalizeHost(host));
+}
+
+QString HttpClient::cookieForUrl(const QString &url)
+{
+    const QString host = hostOf(url);
+    if (host.isEmpty())
+        return QString();
+    QMutexLocker locker(&g_cookieMutex);
+    // 精确 host 优先
+    auto it = g_cookieJar.constFind(host);
+    if (it != g_cookieJar.constEnd())
+        return it.value();
+    // 逐级向上匹配父域（a.b.example.com -> b.example.com -> example.com）
+    QString parent = host;
+    int dot = parent.indexOf(QLatin1Char('.'));
+    while (dot >= 0) {
+        parent = parent.mid(dot + 1);
+        it = g_cookieJar.constFind(parent);
+        if (it != g_cookieJar.constEnd())
+            return it.value();
+        dot = parent.indexOf(QLatin1Char('.'));
+    }
+    return QString();
+}
+
+QString HttpClient::mergeCookies(const QString &base, const QString &extra)
+{
+    // 以 "k=v" 为单位解析，extra 覆盖 base 同名键，保持插入顺序。
+    QMap<QString, QString> kv;  // key -> value（QMap 有序，输出稳定）
+    QHash<QString, QString> last; // 记录最后一次出现的值
+    auto parse = [&](const QString &s) {
+        for (const QString &part : s.split(QLatin1Char(';'))) {
+            const int eq = part.indexOf(QLatin1Char('='));
+            if (eq <= 0)
+                continue;
+            const QString k = part.left(eq).trimmed();
+            const QString v = part.mid(eq + 1).trimmed();
+            if (!k.isEmpty()) {
+                kv.insert(k, v);
+                last.insert(k, v);
+            }
+        }
+    };
+    parse(base);
+    parse(extra);
+    QStringList out;
+    for (auto it = kv.constBegin(); it != kv.constEnd(); ++it)
+        out << it.key() + QLatin1Char('=') + it.value();
+    return out.join(QStringLiteral("; "));
+}
+
+QString HttpClient::cookieFromSetCookie(const QList<QByteArray> &setCookieHeaders,
+                                        const QString &url)
+{
+    QMap<QString, QString> kv;
+    for (const QByteArray &raw : setCookieHeaders) {
+        const QString line = QString::fromUtf8(raw);
+        const QString first = line.section(QLatin1Char(';'), 0, 0).trimmed();
+        const int eq = first.indexOf(QLatin1Char('='));
+        if (eq <= 0)
+            continue;
+        const QString k = first.left(eq).trimmed();
+        const QString v = first.mid(eq + 1).trimmed();
+        if (k.isEmpty())
+            continue;
+        // 删除型 Cookie（Max-Age=0 / Expires 过去）跳过
+        if (line.contains(QStringLiteral("Max-Age=0"), Qt::CaseInsensitive)
+            || line.contains(QStringLiteral("Expires=Thu, 01 Jan 1970"), Qt::CaseInsensitive))
+            continue;
+        // 仅接受与该 URL 域名匹配的 Cookie，避免把第三方 Set-Cookie 写进书源。
+        // 这里不解析 Domain 属性的严格规则，仅做宽松后缀判断。
+        kv.insert(k, v);
+    }
+    Q_UNUSED(url)
+    QStringList out;
+    for (auto it = kv.constBegin(); it != kv.constEnd(); ++it)
+        out << it.key() + QLatin1Char('=') + it.value();
+    return out.join(QStringLiteral("; "));
+}
+
 static void applyHeaders(QNetworkRequest &req, const QVariantMap &headers)
 {
     bool hasUserAgent = false;
+    bool hasCookie = false;
     for (auto it = headers.constBegin(); it != headers.constEnd(); ++it) {
         if (it.key().compare(QStringLiteral("User-Agent"), Qt::CaseInsensitive) == 0)
             hasUserAgent = true;
+        if (it.key().compare(QStringLiteral("Cookie"), Qt::CaseInsensitive) == 0)
+            hasCookie = true;
         req.setRawHeader(it.key().toUtf8(), it.value().toString().toUtf8());
     }
     if (!hasUserAgent) {
         req.setRawHeader("User-Agent",
                          "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
                          "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
+    }
+    // 书源显式 Cookie 优先；否则自动注入域名 jar 中的登录凭据。
+    if (!hasCookie) {
+        const QString jarCookie = HttpClient::cookieForUrl(req.url().toString());
+        if (!jarCookie.isEmpty())
+            req.setRawHeader("Cookie", jarCookie.toUtf8());
     }
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,

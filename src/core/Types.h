@@ -67,6 +67,10 @@ struct BookSource {
 
     QString header() const { return raw.value(QStringLiteral("header")).toString(); }
     QString searchUrl() const { return raw.value(QStringLiteral("searchUrl")).toString(); }
+    // 登录（legado BookSource 同构字段）：loginUrl 为登录页地址，cookie 为用户登录后保存的凭据。
+    QString loginUrl() const { return raw.value(QStringLiteral("loginUrl")).toString(); }
+    QString cookie() const { return raw.value(QStringLiteral("cookie")).toString(); }
+    void setCookie(const QString &v) { raw.insert(QStringLiteral("cookie"), v); }
     QVariantMap rule(const QString &key) const
     {
         return raw.value(QStringLiteral("rule") + key).toMap();

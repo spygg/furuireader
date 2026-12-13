@@ -229,7 +229,33 @@ Page {
                             anchors.fill: parent
                             onClicked: {
                                 tocRuleArea.text = app.localTocRegex()
+                                tocRulesArea.text = app.localTocRulesJson()
                                 tocRuleDialog.open()
+                            }
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: uiPalette.divider }
+
+                    Item {
+                        Layout.fillWidth: true
+                        height: 54
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            GlyphIcon { name: "search"; size: 19; color: uiPalette.primary }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: "搜索关键词管理"; color: uiPalette.text; font.pixelSize: 14 }
+                                Label { text: "屏蔽搜索词、按规则替换后再向书源发起搜索"; color: uiPalette.subText; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                            }
+                            GlyphIcon { name: "chevron"; size: 17; color: uiPalette.borderStrong }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                keywordArea.text = app.searchKeywordConfig()
+                                keywordDialog.open()
                             }
                         }
                     }
@@ -292,6 +318,35 @@ Page {
                             GlyphIcon { name: "chevron"; size: 17; color: uiPalette.borderStrong }
                         }
                         MouseArea { anchors.fill: parent; onClicked: confirmRestore.open() }
+                    }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: uiPalette.divider }
+
+                    Item {
+                        Layout.fillWidth: true
+                        height: 54
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            GlyphIcon { name: "export"; size: 19; color: uiPalette.primary }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: "WebDAV 备份"; color: uiPalette.text; font.pixelSize: 14 }
+                                Label { text: "上传到私有云 / 从云端恢复，支持 Basic 认证"; color: uiPalette.subText; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                            }
+                            GlyphIcon { name: "chevron"; size: 17; color: uiPalette.borderStrong }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                var cfg = app.webdavConfig()
+                                webdavUrlField.text = cfg.url || ""
+                                webdavUserField.text = cfg.user || ""
+                                webdavPassField.text = cfg.password || ""
+                                webdavPathField.text = cfg.path || "furui-backup.json"
+                                webdavDialog.open()
+                            }
+                        }
                     }
                 }
             }
@@ -498,14 +553,128 @@ Page {
     }
 
     Dialog {
+        id: webdavDialog
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(page.width - 24, 480)
+        height: Math.min(page.height - 48, 440)
+        title: "WebDAV 备份"
+        standardButtons: Dialog.NoButton
+
+        function saveConfig() {
+            return app.setWebdavConfig({
+                "url": webdavUrlField.text.trim(),
+                "user": webdavUserField.text.trim(),
+                "password": webdavPassField.text,
+                "path": webdavPathField.text.trim()
+            })
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 8
+            Label {
+                text: "填写 WebDAV 服务地址（含协议与端口），例如 https://dav.example.com/backup。"
+                color: uiPalette.subText; font.pixelSize: 12; wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Label { text: "服务地址"; color: uiPalette.subText; font.pixelSize: 12 }
+            TextField {
+                id: webdavUrlField
+                Layout.fillWidth: true
+                placeholderText: "https://dav.example.com/backup"
+                selectByMouse: true; color: uiPalette.text
+                background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Label { text: "账号"; color: uiPalette.subText; font.pixelSize: 12 }
+                    TextField {
+                        id: webdavUserField
+                        Layout.fillWidth: true
+                        selectByMouse: true; color: uiPalette.text
+                        background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Label { text: "密码"; color: uiPalette.subText; font.pixelSize: 12 }
+                    TextField {
+                        id: webdavPassField
+                        Layout.fillWidth: true
+                        echoMode: TextInput.Password
+                        selectByMouse: true; color: uiPalette.text
+                        background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
+                    }
+                }
+            }
+            Label { text: "远程文件名"; color: uiPalette.subText; font.pixelSize: 12 }
+            TextField {
+                id: webdavPathField
+                Layout.fillWidth: true
+                text: "furui-backup.json"
+                selectByMouse: true; color: uiPalette.text
+                background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
+            }
+            Label {
+                text: "恢复会用云端备份覆盖当前书籍 / 书源 / 订阅与规则，请先做好本地备份。"
+                color: uiPalette.subText; font.pixelSize: 11; wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Button {
+                    text: "测试连接"
+                    Layout.fillWidth: true
+                    onClicked: { webdavDialog.saveConfig(); app.testWebdav() }
+                }
+                Button {
+                    text: "上传备份"
+                    Layout.fillWidth: true
+                    onClicked: { webdavDialog.saveConfig(); app.webdavBackup() }
+                }
+                Button {
+                    text: "下载恢复"
+                    Layout.fillWidth: true
+                    highlighted: true
+                    onClicked: { webdavDialog.saveConfig(); webdavConfirm.open() }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button { text: "关闭"; onClicked: webdavDialog.close() }
+            }
+        }
+    }
+
+    Dialog {
+        id: webdavConfirm
+        anchors.centerIn: parent
+        modal: true
+        title: "从 WebDAV 恢复"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        Label {
+            text: "确定用云端备份覆盖当前数据？此操作不可撤销。"
+            color: uiPalette.text; wrapMode: Text.Wrap
+        }
+        onAccepted: app.webdavRestore()
+    }
+
+    Dialog {
         id: tocRuleDialog
         anchors.centerIn: parent
         modal: true
         width: Math.min(page.width - 24, 480)
-        height: 400
+        height: Math.min(page.height - 48, 560)
         title: "TXT 目录规则"
         standardButtons: Dialog.Ok | Dialog.Cancel
-        onAccepted: app.setLocalTocRegex(tocRuleArea.text)
+        onAccepted: {
+            app.setLocalTocRegex(tocRuleArea.text)
+            app.setLocalTocRulesJson(tocRulesArea.text)
+        }
 
         ColumnLayout {
             anchors.fill: parent
@@ -530,6 +699,26 @@ Page {
                     background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
                 }
             }
+            Label {
+                text: "规则库：JSON 数组，按顺序尝试，取第一条能切出多章的规则。"
+                color: uiPalette.subText
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                TextArea {
+                    id: tocRulesArea
+                    wrapMode: TextArea.Wrap
+                    selectByMouse: true
+                    color: uiPalette.text
+                    font.pixelSize: 12
+                    background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
+                }
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
@@ -539,6 +728,41 @@ Page {
                         app.setLocalTocRegex("")
                         tocRuleArea.text = app.localTocRegex()
                     }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: keywordDialog
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(page.width - 24, 520)
+        height: Math.min(page.height - 48, 460)
+        title: "搜索关键词管理"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: app.setSearchKeywordConfig(keywordArea.text)
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 8
+            Label {
+                text: "JSON 配置：block 中的词直接拒绝搜索；replace 按顺序替换后再请求书源。示例见输入框。"
+                color: uiPalette.subText
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                TextArea {
+                    id: keywordArea
+                    wrapMode: TextArea.Wrap
+                    selectByMouse: true
+                    color: uiPalette.text
+                    font.pixelSize: 12
+                    background: Rectangle { color: uiPalette.surface2; radius: 6; border.color: uiPalette.border }
                 }
             }
         }

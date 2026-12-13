@@ -4,6 +4,7 @@
 #include <QAbstractListModel>
 #include <QElapsedTimer>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QObject>
 #include <QStringList>
 #include <QVector>
@@ -99,12 +100,20 @@ public:
     void setSources(const QVector<BookSource> &sources);
     // 批量导入：更新已有源 + 一次 insert 新源，不整表 reset。
     void mergeSources(const QVector<BookSource> &sources);
+    // 分组筛选（对应 legado 书源分组）：空字符串 = 全部
+    void setGroupFilter(const QString &group);
+    QString groupFilter() const { return m_groupFilter; }
+    QStringList groups() const;
 
 signals:
     void countChanged();
 
 private:
-    QVector<BookSource> m_sources;
+    QVector<BookSource> filteredSources() const;
+
+    QVector<BookSource> m_allSources;   // 未经分组筛选的完整列表
+    QVector<BookSource> m_sources;      // 当前可见（可能按分组过滤）
+    QString m_groupFilter;
 };
 
 class AppController : public QObject {
@@ -128,6 +137,10 @@ class AppController : public QObject {
     Q_PROPERTY(QString shelfGroup READ shelfGroup WRITE setShelfGroup NOTIFY shelfChanged)
     Q_PROPERTY(QStringList bookGroups READ bookGroups NOTIFY bookGroupsChanged)
     Q_PROPERTY(QVariantList shelfGroupCounts READ shelfGroupCounts NOTIFY shelfChanged)
+    // 书源分组筛选（对应 legado 书源分组）
+    Q_PROPERTY(QString sourceGroup READ sourceGroup WRITE setSourceGroup NOTIFY sourceGroupsChanged)
+    Q_PROPERTY(QStringList sourceGroups READ sourceGroups NOTIFY sourceGroupsChanged)
+    Q_PROPERTY(QVariantList sourceGroupCounts READ sourceGroupCounts NOTIFY sourceGroupsChanged)
     // 缓存管理（对应 legado 缓存书籍列表）
     Q_PROPERTY(QVariantList cacheBooks READ cacheBooks NOTIFY cacheChanged)
     Q_PROPERTY(QString cacheTotalText READ cacheTotalText NOTIFY cacheChanged)
@@ -195,6 +208,11 @@ public:
     void setShelfGroup(const QString &group);
     QStringList bookGroups() const;
     QVariantList shelfGroupCounts() const;
+    // 书源分组筛选与管理（新建 / 重命名 / 删除）
+    QString sourceGroup() const { return m_sourceGroup; }
+    void setSourceGroup(const QString &group);
+    QStringList sourceGroups() const;
+    QVariantList sourceGroupCounts() const;
     QVariantList cacheBooks() const { return m_cacheBooks; }
     QString cacheTotalText() const { return m_cacheTotalText; }
     QVariantList readingStats() const;
@@ -245,20 +263,44 @@ public:
     Q_INVOKABLE void importBookFromUrl(const QString &url);
     // Android 文件关联：处理外部「用 FuruiReader 打开 TXT」的待导入文件
     Q_INVOKABLE void checkIncomingBook();
-    // TXT 目录规则（legado txtTocRule）
+    // TXT 目录规则（legado txtTocRule）：单条正则 + 多条规则库
     Q_INVOKABLE QString localTocRegex() const;
     Q_INVOKABLE void setLocalTocRegex(const QString &pattern);
+    Q_INVOKABLE QString localTocRulesJson() const;
+    Q_INVOKABLE bool setLocalTocRulesJson(const QString &json);
+    // 搜索关键词管理（legado SearchKeywordDao）：屏蔽词 + 替换词
+    Q_INVOKABLE QString searchKeywordConfig() const;
+    Q_INVOKABLE bool setSearchKeywordConfig(const QString &json);
     Q_INVOKABLE void importSourcesFromFile(const QString &path);
     Q_INVOKABLE void importSourcesFromUrl(const QString &url);
     Q_INVOKABLE void importSourcesFromText(const QString &text);
     Q_INVOKABLE void exportSources(const QString &path);
     Q_INVOKABLE void setSourceEnabled(const QString &url, bool enabled);
+    Q_INVOKABLE void setSourcesEnabled(const QStringList &urls, bool enabled);
+    Q_INVOKABLE void moveSourcesToGroup(const QStringList &urls, const QString &group);
     Q_INVOKABLE void removeSource(const QString &url);
+    Q_INVOKABLE void removeSources(const QStringList &urls);
+    Q_INVOKABLE void checkSources(const QStringList &urls);
+    Q_INVOKABLE QVariantMap sourceCheckResult(const QString &url) const;
+    // 书源分组管理：空分组也能存在（组名登记在 Settings），改名 / 删除会同步所有书源
+    Q_INVOKABLE void createSourceGroup(const QString &name);
+    Q_INVOKABLE void renameSourceGroup(const QString &from, const QString &to);
+    Q_INVOKABLE void removeSourceGroup(const QString &name);
 
     // 书源可视化编辑（字段与 legado 书源 JSON 同构）
     Q_INVOKABLE QVariantMap sourceFields(int row) const;
     Q_INVOKABLE bool saveSourceFields(int row, const QVariantMap &fields);
     Q_INVOKABLE bool addSourceFromFields(const QVariantMap &fields);
+    // 书源登录（legado CookieDao 等价物）：Cookie 持久化进书源 JSON，并注入域名 jar。
+    Q_INVOKABLE QString sourceCookie(int row) const;
+    Q_INVOKABLE QString sourceLoginUrl(int row) const;
+    Q_INVOKABLE bool setSourceCookie(int row, const QString &cookie);
+    Q_INVOKABLE bool clearSourceCookie(int row);
+    Q_INVOKABLE void syncSourceCookies();
+    // QML 侧提示（走 statusMessage / Toast）
+    Q_INVOKABLE void notify(const QString &text) { setStatus(text); }
+    // 异步探测书源登录态，结果走 statusMessage + sourceLoginTested 信号。
+    Q_INVOKABLE void testSourceLogin(int row, const QString &extraCookie = QString());
     // 书源规则调试：按搜索 → 目录 → 正文链路逐项输出
     Q_INVOKABLE void debugSource(int row, const QString &key);
 
@@ -297,6 +339,12 @@ public:
     Q_INVOKABLE QVariantMap bookInfo(const QString &url) const;
     Q_INVOKABLE bool saveBookInfo(const QString &url, const QVariantMap &fields);
     Q_INVOKABLE void deleteBook(const QString &url);
+    // 可视化换封面（对应 legado changecover）：本地图片裁剪 / 纯色 / 首字生成
+    Q_INVOKABLE QString importCoverImage(const QString &bookUrl, const QString &sourcePath,
+                                         double zoom = 1.0, double offsetX = 0.0,
+                                         double offsetY = 0.0);
+    Q_INVOKABLE QString createGeneratedCover(const QString &bookUrl, const QString &text,
+                                             const QString &color);
     // 书架批量管理：分组、批量移动、批量删除
     Q_INVOKABLE void addBookGroup(const QString &name);
     Q_INVOKABLE void removeBookGroup(const QString &name);
@@ -314,6 +362,12 @@ public:
     // 数据备份 / 恢复（JSON 单文件，覆盖书籍、书源、订阅、净化规则与阅读设置）
     Q_INVOKABLE QString backupData();
     Q_INVOKABLE bool restoreBackup();
+    // WebDAV 备份 / 恢复（配置保存在 Settings，网络操作异步，结果走 statusMessage）
+    Q_INVOKABLE QVariantMap webdavConfig() const;
+    Q_INVOKABLE bool setWebdavConfig(const QVariantMap &cfg);
+    Q_INVOKABLE void webdavBackup();
+    Q_INVOKABLE void webdavRestore();
+    Q_INVOKABLE void testWebdav();
     // RSS 订阅
     Q_INVOKABLE void importRssSourcesFromText(const QString &text);
     Q_INVOKABLE void importRssSourcesFromUrl(const QString &url);
@@ -376,6 +430,8 @@ signals:
     void exploreSourcesChanged();
     void shelfChanged();
     void bookGroupsChanged();
+    void sourceGroupsChanged();
+    void sourceCheckChanged();
     void cacheChanged();
     void readingStatsChanged();
     void rssSourcesChanged();
@@ -383,6 +439,7 @@ signals:
     void rssArticleChanged();
     void rssStarredChanged();
     void sourceDebugChanged();
+    void sourceLoginTested(int status);
 
 private:
     void setStatus(const QString &text);
@@ -443,6 +500,9 @@ private:
     QString loadCachedContent(const Chapter &chapter) const;
     void saveCachedContent(const Chapter &chapter, const QString &text) const;
     QString cacheKey(const QString &url) const;
+    // 备份 JSON 的构造 / 应用，本地与 WebDAV 共用
+    QJsonObject buildBackupJson() const;
+    bool applyBackupJson(const QJsonObject &root);
     void applyProgressToBook();
     QString applyTitleRules(const QString &title, const QString &sourceUrl) const;
     QString applyContentRules(const QString &text, const QString &sourceUrl) const;
@@ -466,6 +526,8 @@ private:
     QString m_shelfSort = QStringLiteral("recent");
     bool m_shelfGrid = true;
     QString m_shelfGroup;                 // 空 = 全部分组
+    QString m_sourceGroup;                // 空 = 全部书源分组
+    QVariantMap m_sourceCheckResults;     // url -> { ok:bool, message:QString }
     QVariantList m_cacheBooks;
     QString m_cacheTotalText;
     QElapsedTimer m_readingTimer;         // 本次阅读计时
@@ -475,6 +537,11 @@ private:
     int ensureGroupIndex(const QString &name);
     QString groupName(int group) const;
     void saveBookGroups(const QStringList &names);
+    // 书源分组：显式登记的空分组 + 从书源 bookSourceGroup 字段派生的分组
+    QStringList sourceGroupRegistry() const;
+    void saveSourceGroupRegistry(const QStringList &names);
+    // QML 行号来自可能被分组筛选的 SourceListModel，写操作要按 URL 映射回完整列表
+    int fullSourceRow(int visibleRow) const;
     QVariantList m_rssSources;
     QVariantList m_rssArticles;
     QVariantList m_rssStarred;
@@ -517,6 +584,7 @@ private:
     bool m_sourceDebugging = false;
     void appendSourceDebug(const QString &line);
     int m_pendingSearches = 0;
+    int m_searchInFlight = 0;          // 限制同时发出的搜索请求，避免书源多时回调集中砸到 UI 线程
     int m_sourceImportPending = 0;
     bool m_sourceImportOwnsBusy = false;
     // 待准备请求的书源队列；分帧处理，防止换源/搜索时 UI 卡顿
@@ -534,4 +602,8 @@ private:
     int m_prefetchToken = 0;
     QString m_localBookUrl;
     QString m_localText;
+    // 排版结果缓存：同一章同一套参数/尺寸重复 paginate 时直接复用，
+    // 避免菜单开关、窗口缩放、进度更新时重排整章。
+    mutable QString m_paginateKey;
+    mutable QJsonArray m_paginateCache;
 };
