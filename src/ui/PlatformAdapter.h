@@ -58,6 +58,7 @@ public:
     Q_INVOKABLE void closeWindow(QQuickWindow *window);
     // 全面屏阅读：Android 保留顶部状态栏、隐藏底部导航栏；桌面为 no-op（由 QML 控制窗口）。
     Q_INVOKABLE void setImmersive(bool on);
+    Q_INVOKABLE void setStatusBarHidden(bool hidden);
     // 阅读状态栏配色：Android 状态栏背景跟随阅读主题，图标自动切换深浅；桌面 no-op。
     Q_INVOKABLE void setStatusBarColor(const QString &color);
     // 阅读时保持亮屏：0 默认 / 1-3 分钟 / 4 常亮；桌面 no-op。

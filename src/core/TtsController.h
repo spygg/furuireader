@@ -62,6 +62,7 @@ private:
     bool preferEdge() const;
 
     QTextToSpeech *m_speech = nullptr;
+    QTimer *m_sayWatchdog = nullptr;
     QStringList m_paragraphs;
     int m_currentParagraph = -1;
     double m_speed = 1.0;

@@ -200,6 +200,29 @@ void PlatformAdapter::setImmersive(bool on)
 #endif
 }
 
+void PlatformAdapter::setStatusBarHidden(bool hidden)
+{
+#ifdef Q_OS_ANDROID
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([hidden] {
+        QJniObject::callStaticMethod<void>(
+            "cn/furui/reader/FuruiActivity", "setStatusBarHidden", "(Z)V",
+            jboolean(hidden));
+    });
+#else
+    QtAndroid::runOnAndroidThread([hidden] {
+        QAndroidJniObject::callStaticMethod<void>(
+            "cn/furui/reader/FuruiActivity", "setStatusBarHidden", "(Z)V",
+            jboolean(hidden));
+    });
+#endif
+    if (m_insetWindow)
+        QTimer::singleShot(320, this, [this] { refreshInsets(m_insetWindow.data()); });
+#else
+    Q_UNUSED(hidden)
+#endif
+}
+
 void PlatformAdapter::setStatusBarColor(const QString &color)
 {
 #ifdef Q_OS_ANDROID

@@ -50,6 +50,7 @@ class ReadConfig : public QObject {
     Q_PROPERTY(QVariantList fontList READ fontList NOTIFY changed)
     Q_PROPERTY(bool guideShown READ guideShown WRITE setGuideShown NOTIFY changed)
     Q_PROPERTY(bool fullScreen READ fullScreen WRITE setFullScreen NOTIFY changed)
+    Q_PROPERTY(bool immersive READ immersive WRITE setImmersive NOTIFY changed)
     // 阅读时保持亮屏：0 默认 / 1 分钟 / 2 分钟 / 3 分钟 / 4 常亮（对应 legado keep_light）
     Q_PROPERTY(int keepLight READ keepLight WRITE setKeepLight NOTIFY changed)
     // 阅读时屏幕方向：0 跟随系统 / 1 竖屏 / 2 横屏 / 3 自动旋转 / 4 反向竖屏
@@ -125,6 +126,8 @@ public:
     void setGuideShown(bool v) { if (v != m_guideShown) { m_guideShown = v; save(); emit changed(); } }
     bool fullScreen() const { return m_fullScreen; }
     void setFullScreen(bool v) { if (v != m_fullScreen) { m_fullScreen = v; save(); emit changed(); } }
+    bool immersive() const { return m_immersive; }
+    void setImmersive(bool v) { if (v != m_immersive) { m_immersive = v; save(); emit changed(); } }
     int keepLight() const { return m_keepLight; }
     void setKeepLight(int v) { if (v != m_keepLight) { m_keepLight = v; save(); emit changed(); } }
     int screenOrientation() const { return m_screenOrientation; }
@@ -191,7 +194,8 @@ private:
     QString m_bgImage;             // 自定义背景图（空 = 纯色）
     int m_presetIndex = 0;
     bool m_guideShown = false;     // 首次进入阅读页的点击区域引导
-    bool m_fullScreen = true;      // 阅读时隐藏系统栏 / 应用外框
+    bool m_fullScreen = true;      // 阅读时隐藏导航栏 / 应用外框（桌面为窗口全屏）
+    bool m_immersive = false;      // 阅读时隐藏顶部状态栏（Android）
     int m_keepLight = 0;           // 0 默认 / 1-3 分钟 / 4 常亮
     int m_screenOrientation = 0;   // 0 跟随系统 / 1 竖屏 / 2 横屏 / 3 自动 / 4 反向竖屏
     QTimer m_saveTimer;            // 排版参数改动后延迟落盘，避免拖动滑条时频繁写文件

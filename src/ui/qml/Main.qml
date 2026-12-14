@@ -94,6 +94,21 @@ ApplicationWindow {
     function openToc() { stack.push(tocComp) }
     function back() { if (stack.depth > 1) stack.pop(); else home() }
 
+    // Qt 6.9+ ApplicationWindow 会把系统安全区自动折进 topPadding；本应用全程
+    // 手工管理（topSafeBand + shellRoot.topMargin），持续清零避免双倍留白。
+    function resetQtSafePadding() {
+        if (shell.topPadding !== undefined) {
+            shell.topPadding = 0
+            shell.bottomPadding = 0
+            shell.leftPadding = 0
+            shell.rightPadding = 0
+        }
+    }
+    Connections {
+        target: platform
+        function onInsetsChanged() { shell.resetQtSafePadding() }
+    }
+
     // Android 返回键（含全面屏手势的左/右滑返回）：阅读页直接回书架，
     // 其他页面逐级出栈；已在根页面返回 false，交回系统默认关闭流程。
     // 之前没有拦截，阅读中左滑会被系统当成返回 → 直接退出应用。
@@ -401,13 +416,16 @@ ApplicationWindow {
     ResizeHandle { win: shell; edges: 12; anchors.right: parent.right; anchors.bottom: parent.bottom; width: 10; height: 10; z: 6 }
 
     // 窗口安全区随尺寸/旋转/系统栏变化重算；启动时系统上报可能稍晚，补一次延时刷新。
-    onWidthChanged: platform.refreshInsets(shell)
-    onHeightChanged: platform.refreshInsets(shell)
+    onWidthChanged: { platform.refreshInsets(shell); resetQtSafePadding() }
+    onHeightChanged: { platform.refreshInsets(shell); resetQtSafePadding() }
     Timer {
         interval: 800
         running: platform.isMobile
         repeat: false
-        onTriggered: platform.refreshInsets(shell)
+        onTriggered: {
+            platform.refreshInsets(shell)
+            shell.resetQtSafePadding()
+        }
     }
 
     Component.onCompleted: {
@@ -415,14 +433,12 @@ ApplicationWindow {
         // （真实状态栏 48px），会把整个界面往下顶 56dp，旋转后才恢复。
         // 现在改由 platform.osSafeTop（系统资源 status_bar_height）自行留白。
         // 运行时赋值：Qt5 的 ApplicationWindow 没有这些属性，避免加载报错。
-        if (shell.topPadding !== undefined) {
-            shell.topPadding = 0
-            shell.bottomPadding = 0
-            shell.leftPadding = 0
-            shell.rightPadding = 0
-        }
+        resetQtSafePadding()
         if (stack.depth === 0)
             stack.push(shelfComp)
+        // 非阅读页状态栏统一用主色，和顶部工具栏连成一片（冷启动首屏）。
+        if (platform.isMobile)
+            platform.setStatusBarColor(uiPalette.primary)
         app.checkIncomingBook()
         platform.refreshInsets(shell)
     }

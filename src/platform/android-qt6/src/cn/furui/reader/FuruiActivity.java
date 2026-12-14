@@ -28,6 +28,7 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
     public static boolean sVolumeKeyPage = true;
     // 全面屏阅读开关（Qt 侧 PlatformAdapter.setImmersive 同步）
     public static boolean sImmersive = false;
+    private static boolean sStatusBarHidden = false;
     // 阅读状态栏颜色：跟随阅读背景/顶部菜单；离开阅读页时由 Qt 侧恢复应用底色。
     private static int sStatusBarColor = 0xFFFAFAFA;
     private static boolean sDarkStatusIcons = true;
@@ -177,6 +178,7 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
         super.onStart();
         sActivity = this;
         applyImmersive(sImmersive);
+        applyStatusBarVisibility(getWindow(), sStatusBarHidden);
     }
 
     @Override
@@ -186,6 +188,8 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
         // 切回前台 / 系统栏被手势唤出后，重新进入沉浸式
         if (hasFocus && sImmersive)
             applyImmersive(true);
+        if (hasFocus)
+            applyStatusBarVisibility(getWindow(), sStatusBarHidden);
     }
 
     // 全面屏阅读：保留顶部状态栏，只隐藏底部导航栏（对齐福瑞音乐的状态栏处理）。
@@ -350,6 +354,59 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
         }
     }
 
+    // 阅读「全屏」：单独控制顶部状态栏显隐。导航栏由 setImmersiveMode 控制。
+    // WindowInsetsController.hide 在窗口失焦时会被系统撤销，因此记住目标状态，
+    // onStart / onWindowFocusChanged 时重新应用。
+    private static void applyStatusBarVisibility(Window window, boolean hidden)
+    {
+        if (window == null)
+            return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController controller = window.getInsetsController();
+                if (controller == null)
+                    return;
+                if (hidden)
+                    controller.hide(WindowInsets.Type.statusBars());
+                else
+                    controller.show(WindowInsets.Type.statusBars());
+            } else {
+                View decor = window.getDecorView();
+                int flags = decor.getSystemUiVisibility()
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+                if (hidden)
+                    flags |= View.SYSTEM_UI_FLAG_FULLSCREEN;
+                else
+                    flags &= ~View.SYSTEM_UI_FLAG_FULLSCREEN;
+                if (sDarkStatusIcons)
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                decor.setSystemUiVisibility(flags);
+            }
+        } catch (Throwable t) {
+            // 个别 ROM 不支持状态栏显隐时忽略
+        }
+    }
+
+    public static void setStatusBarHidden(final boolean hidden)
+    {
+        sStatusBarHidden = hidden;
+        final Activity activity = sActivity;
+        if (activity == null)
+            return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (activity.getWindow() != null)
+                        applyStatusBarVisibility(activity.getWindow(), hidden);
+                } catch (Throwable t) {
+                    // 个别 ROM 不支持状态栏显隐时忽略
+                }
+            }
+        });
+    }
+
     private void applyImmersive(boolean enable)
     {
         try {
@@ -361,7 +418,10 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
                 window.setDecorFitsSystemWindows(true);
                 WindowInsetsController controller = window.getInsetsController();
                 if (controller != null) {
-                    controller.show(WindowInsets.Type.statusBars());
+                    if (sStatusBarHidden)
+                        controller.hide(WindowInsets.Type.statusBars());
+                    else
+                        controller.show(WindowInsets.Type.statusBars());
                     if (enable) {
                         controller.setSystemBarsBehavior(
                             WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
@@ -381,6 +441,8 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
                 if (enable)
                     flags |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                if (sStatusBarHidden)
+                    flags |= View.SYSTEM_UI_FLAG_FULLSCREEN;
                 if (sDarkStatusIcons)
                     flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
                 decor.setSystemUiVisibility(flags);

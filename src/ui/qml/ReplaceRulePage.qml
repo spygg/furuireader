@@ -16,16 +16,58 @@ Page {
                                              replacementField.text, regexCheck.checked)
     }
 
+    // 顶栏（返回 + 标题 + 条数）：窄屏不再挤在一行，操作按钮放下方单独一行。
     Rectangle {
         id: bar
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        height: 48
+        height: 50
+        color: platform.isMobile ? uiPalette.primary : uiPalette.surface
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 4
+            anchors.rightMargin: 12
+            spacing: 4
+            Item {
+                visible: page.nav !== null
+                Layout.preferredWidth: 40
+                Layout.fillHeight: true
+                GlyphIcon {
+                    anchors.centerIn: parent
+                    name: "back"
+                    size: 20
+                    color: platform.isMobile ? "#FFFFFF" : uiPalette.text
+                }
+                MouseArea { anchors.fill: parent; onClicked: if (page.nav) page.nav.back() }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: "替换净化"
+                color: platform.isMobile ? "#FFFFFF" : uiPalette.text
+                font.pixelSize: 16
+                font.bold: true
+            }
+            Label {
+                text: app.replaceRules.count + " 条"
+                color: platform.isMobile ? "#E8F0FE" : uiPalette.subText
+                font.pixelSize: 12
+            }
+        }
+    }
+
+    Rectangle {
+        id: actions
+        anchors.top: bar.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 44
         color: uiPalette.surface
         RowLayout {
             anchors.fill: parent
-            anchors.margins: 8
+            anchors.leftMargin: 6
+            anchors.rightMargin: 8
+            spacing: 2
             Button {
                 text: "新增规则"
                 flat: true
@@ -33,13 +75,13 @@ Page {
                     page.editingRow = -1
                     editor.open()
                 }
-                contentItem: Text { text: parent.text; color: uiPalette.accent; verticalAlignment: Text.AlignVCenter }
+                contentItem: Text { text: parent.text; color: uiPalette.accent; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13 }
             }
             Button {
                 text: "导入 JSON"
                 flat: true
                 onClicked: importPanel.visible = !importPanel.visible
-                contentItem: Text { text: parent.text; color: uiPalette.accent; verticalAlignment: Text.AlignVCenter }
+                contentItem: Text { text: parent.text; color: uiPalette.accent; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13 }
             }
             Button {
                 text: "导出"
@@ -48,16 +90,15 @@ Page {
                     exportArea.text = app.exportReplaceRulesJson()
                     exportPanel.visible = true
                 }
-                contentItem: Text { text: parent.text; color: uiPalette.accent; verticalAlignment: Text.AlignVCenter }
+                contentItem: Text { text: parent.text; color: uiPalette.accent; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13 }
             }
             Item { Layout.fillWidth: true }
-            Label { text: app.replaceRules.count + " 条"; color: uiPalette.subText; font.pixelSize: 13 }
         }
     }
 
     Rectangle {
         id: importPanel
-        anchors.top: bar.bottom
+        anchors.top: actions.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         height: 116
@@ -113,7 +154,7 @@ Page {
 
     ListView {
         id: list
-        anchors.top: importPanel.visible ? importPanel.bottom : bar.bottom
+        anchors.top: importPanel.visible ? importPanel.bottom : actions.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -186,10 +227,13 @@ Page {
 
     Label {
         anchors.centerIn: parent
+        width: Math.min(parent.width - 48, 520)
         visible: app.replaceRules.count === 0 && !exportPanel.visible
         text: "还没有替换规则。可导入 legado 规则，或新增一条过滤广告 / 乱码。"
         color: uiPalette.subText
         font.pixelSize: 14
+        wrapMode: Text.WordWrap
+        horizontalAlignment: Text.AlignHCenter
     }
 
     Popup {
@@ -242,8 +286,17 @@ Page {
                 CheckBox { id: contentCheck; text: "正文"; checked: true }
                 CheckBox { id: enabledCheck; text: "启用"; checked: true }
                 Item { Layout.fillWidth: true }
+            }
+            RowLayout {
+                Layout.fillWidth: true
                 Label { text: "顺序"; color: uiPalette.text }
-                TextField { id: orderField; Layout.preferredWidth: 52; color: uiPalette.text; validator: IntValidator { bottom: -9999; top: 9999 } }
+                TextField {
+                    id: orderField
+                    Layout.preferredWidth: 72
+                    color: uiPalette.text
+                    validator: IntValidator { bottom: -9999; top: 9999 }
+                }
+                Item { Layout.fillWidth: true }
             }
             RowLayout {
                 Layout.fillWidth: true

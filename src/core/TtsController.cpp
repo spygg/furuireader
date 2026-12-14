@@ -1,6 +1,7 @@
 #include "TtsController.h"
 #include "Settings.h"
 #include <QSettings>
+#include <QTimer>
 #if FURUI_HAS_TTS
 #include <QTextToSpeech>
 #endif
@@ -90,6 +91,8 @@ void TtsController::initEngine()
 
     connect(m_speech, &QTextToSpeech::stateChanged, this,
             [this](QTextToSpeech::State state) {
+        if (state == QTextToSpeech::Speaking && m_sayWatchdog)
+            m_sayWatchdog->stop();
         // 本机模式：一段读完自动进入下一段（暂停/手动停止除外）
         if (!m_onEdge && state == QTextToSpeech::Ready && m_sessionActive) {
             if (m_currentParagraph + 1 < m_paragraphs.size()) {
@@ -104,6 +107,8 @@ void TtsController::initEngine()
     });
     connect(m_speech, &QTextToSpeech::errorOccurred, this,
             [this](QTextToSpeech::ErrorReason, const QString &msg) {
+        if (m_sayWatchdog)
+            m_sayWatchdog->stop();
         if (m_onEdge)
             return;
         // 本机合成失败（常见：Android 引擎绑定失败）——标记不可用，后续段落走在线
@@ -122,6 +127,36 @@ void TtsController::initEngine()
 #endif
         m_sessionActive = false;
         emit error(msg);
+        emit stateChanged();
+    });
+
+    // 部分 ROM 上本机引擎初始化/绑定失败时 Qt 不一定会发 errorOccurred（日志里
+    // 只有 "say() result: -1"）。用看门狗兜底：say 后迟迟不进入 Speaking 就判定
+    // 本机不可用，auto 模式自动切到 Edge 在线朗读。
+    m_sayWatchdog = new QTimer(this);
+    m_sayWatchdog->setSingleShot(true);
+    m_sayWatchdog->setInterval(2200);
+    connect(m_sayWatchdog, &QTimer::timeout, this, [this] {
+        if (!m_sessionActive || m_onEdge)
+            return;
+        if (m_speech && m_speech->state() == QTextToSpeech::Speaking)
+            return;
+        qWarning("[TTS] 本机引擎无响应，尝试在线朗读");
+        m_localAvailable = false;
+        emit stateChanged();
+#if FURUI_HAVE_EDGE_TTS
+        if (ttsMode() != QStringLiteral("local") && EdgeTts::instance()
+                && m_currentParagraph >= 0 && m_currentParagraph < m_paragraphs.size()) {
+            m_onEdge = true;
+            emit paragraphChanged(m_currentParagraph);
+            EdgeTts::instance()->speak(m_paragraphs.at(m_currentParagraph),
+                                       langForText(m_paragraphs.at(m_currentParagraph)),
+                                       int(m_speed * 100.0));
+            return;
+        }
+#endif
+        m_sessionActive = false;
+        emit error(QStringLiteral("本机语音引擎无响应，可切换到在线语音"));
         emit stateChanged();
     });
 }
@@ -267,6 +302,8 @@ void TtsController::speakLocalCurrent()
     if (!m_speech)
         return;
     m_speech->setRate((m_speed - 1.0) / 2.0);
+    if (m_sayWatchdog)
+        m_sayWatchdog->start();
     m_speech->say(m_paragraphs.at(m_currentParagraph));
 #endif
 }
@@ -314,6 +351,8 @@ void TtsController::resume()
 void TtsController::stop()
 {
     m_sessionActive = false;
+    if (m_sayWatchdog)
+        m_sayWatchdog->stop();
     m_currentParagraph = -1;
     m_onEdge = false;
     m_edgePaused = false;

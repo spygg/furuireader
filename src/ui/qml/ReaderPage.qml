@@ -94,6 +94,7 @@ Page {
         if (!rc.guideShown)
             guideTimer.restart()
         platform.setImmersive(rc.fullScreen)
+        platform.setStatusBarHidden(rc.immersive)
         syncStatusBar()
         applyScreenSettings()
         if (nav && nav.setWindowFullScreen)
@@ -104,6 +105,7 @@ Page {
         platform.setKeepLight(0)
         platform.setScreenOrientation(0)
         platform.setImmersive(false)
+        platform.setStatusBarHidden(false)
         // 离开阅读页恢复应用默认状态栏（移动端顶栏主色）。
         platform.setStatusBarColor(uiPalette.primary)
         if (nav && nav.setWindowFullScreen)
@@ -119,6 +121,7 @@ Page {
             nav.setWindowFullScreen(false)
         }
         platform.setImmersive(visible && rc.fullScreen)
+        platform.setStatusBarHidden(visible && rc.immersive)
         if (visible)
             syncStatusBar()
         else
@@ -696,11 +699,13 @@ Page {
 
     // 全面屏：阅读页占满窗口 + Android 隐藏底部导航栏（顶部状态栏保留）；桌面同时切换原生全屏。
     function toggleFullScreen() {
-        const on = !rc.fullScreen
+        const on = !rc.immersive
+        rc.immersive = on
         rc.fullScreen = on
         menuVisible = false
         menuSheet = 0
         platform.setImmersive(on && page.visible)
+        platform.setStatusBarHidden(on && page.visible)
         syncStatusBar()
         if (nav && nav.setWindowFullScreen)
             nav.setWindowFullScreen(on)
@@ -1457,7 +1462,7 @@ Page {
                     width: 44; height: 44
                     GlyphIcon {
                         anchors.centerIn: parent
-                        name: rc.fullScreen ? "fullscreen_exit" : "fullscreen"
+                        name: rc.immersive ? "fullscreen_exit" : "fullscreen"
                         size: 20
                         color: page.topFg
                     }
@@ -1538,7 +1543,7 @@ Page {
                         { icon: "play", active: page.autoReading,
                           act: function() { page.toggleAutoRead() } },
                         { icon: "swap", active: false,
-                          act: function() { app.setStatus("替换净化规则生效中") } },
+                          act: function() { page.menuVisible = false; nav.openReplaceRules() } },
                         { icon: "moon", active: rc.nightMode,
                           act: function() { rc.nightMode = !rc.nightMode } }
                     ]
@@ -2128,17 +2133,24 @@ Page {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: 200
+        height: Math.min(page.height * 0.46, 360)
         visible: page.menuSheet === 2
         color: page.menuBg
         // 背景点击拦截：防止点中面板空白处时穿透到正文层关闭面板
         MouseArea { anchors.fill: parent; onClicked: { } }
 
-        ColumnLayout {
+        Flickable {
+            id: aloudFlick
             anchors.fill: parent
-            anchors.leftMargin: 24
-            anchors.rightMargin: 24
-            anchors.topMargin: 10
+            contentHeight: aloudCol.implicitHeight + 20
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+        ColumnLayout {
+            id: aloudCol
+            x: 24
+            y: 10
+            width: aloudFlick.width - 48
             spacing: 8
 
             RowLayout {
@@ -2188,7 +2200,7 @@ Page {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignHCenter
-                spacing: 40
+                spacing: 20
                 Item {
                     width: 52; height: 52
                     Rectangle { anchors.centerIn: parent; width: 46; height: 46; radius: 23; color: page.menuChip
@@ -2239,37 +2251,45 @@ Page {
                 Label { text: app.tts.speed.toFixed(1) + "x"; color: page.menuFg; font.pixelSize: 12; Layout.preferredWidth: 40 }
             }
 
-            // 定时关闭
-            RowLayout {
-                Layout.fillWidth: true; spacing: 8
-                Text { text: "定时"; color: page.menuFgSub; font.pixelSize: 12; Layout.preferredWidth: 36 }
-                Repeater {
-                    model: ["关闭", "10分钟", "20分钟", "30分钟", "60分钟"]
-                    Rectangle {
-                        width: 56; height: 26; radius: 4
-                        color: aloudTimerLabel.text === modelData ? uiPalette.primary : page.menuChip
-                        Text { id: dummy; visible: false; text: modelData }
-                        Text { anchors.centerIn: parent; text: modelData
-                               color: aloudTimerLabel.text === modelData ? "#FFF" : page.menuFg; font.pixelSize: 11 }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: {
-                                aloudTimerLabel.text = modelData
-                                const minutes = modelData === "关闭" ? 0 : parseInt(modelData)
-                                if (minutes > 0) {
-                                    aloudStopTimer.interval = minutes * 60000
-                                    aloudStopTimer.restart()
-                                    app.setStatus("朗读将在 " + minutes + " 分钟后停止")
-                                } else {
-                                    aloudStopTimer.stop()
+            // 定时关闭：窄屏自动换行，避免最右一颗被裁掉
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text { text: "定时"; color: page.menuFgSub; font.pixelSize: 12; Layout.preferredWidth: 36 }
+                    Item { Layout.fillWidth: true }
+                    Label { id: aloudTimerLabel; text: "关闭"; color: uiPalette.primary; font.pixelSize: 11 }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                        model: ["关闭", "10分钟", "20分钟", "30分钟", "60分钟"]
+                        Rectangle {
+                            width: 54; height: 26; radius: 4
+                            color: aloudTimerLabel.text === modelData ? uiPalette.primary : page.menuChip
+                            Text { anchors.centerIn: parent; text: modelData
+                                   color: aloudTimerLabel.text === modelData ? "#FFF" : page.menuFg; font.pixelSize: 11 }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    aloudTimerLabel.text = modelData
+                                    const minutes = modelData === "关闭" ? 0 : parseInt(modelData)
+                                    if (minutes > 0) {
+                                        aloudStopTimer.interval = minutes * 60000
+                                        aloudStopTimer.restart()
+                                        app.setStatus("朗读将在 " + minutes + " 分钟后停止")
+                                    } else {
+                                        aloudStopTimer.stop()
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                Label { id: aloudTimerLabel; text: "关闭"; visible: false }
-                Item { Layout.fillWidth: true }
             }
+        }
         }
         Timer {
             id: aloudStopTimer
@@ -2315,10 +2335,12 @@ Page {
                 Label { text: "隐藏导航栏 / 应用外框"; color: page.menuFgSub; font.pixelSize: 11 }
                 Item { Layout.fillWidth: true }
                 Switch {
-                    checked: rc.fullScreen
+                    checked: rc.immersive
                     onToggled: {
+                        rc.immersive = checked
                         rc.fullScreen = checked
                         platform.setImmersive(checked && page.visible)
+                        platform.setStatusBarHidden(checked && page.visible)
                         page.syncStatusBar()
                         if (nav && nav.setWindowFullScreen)
                             nav.setWindowFullScreen(checked && page.visible)
