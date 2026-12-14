@@ -159,10 +159,14 @@ class AppController : public QObject {
 
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    // 换源进行中：等待新书源目录/正文加载，弹窗保持打开并显示等待状态。
+    Q_PROPERTY(bool changeSourcePending READ changeSourcePending NOTIFY changeSourcePendingChanged)
     // 书源规则调试输出（搜索 / 目录 / 正文逐项预览）
     Q_PROPERTY(QString sourceDebugText READ sourceDebugText NOTIFY sourceDebugChanged)
     Q_PROPERTY(bool sourceDebugging READ sourceDebugging NOTIFY sourceDebugChanged)
     Q_PROPERTY(QString currentBookName READ currentBookName NOTIFY readerChanged)
+    // 当前书源对应的书籍地址：换源弹窗用它标记「当前」源。
+    Q_PROPERTY(QString currentBookUrl READ currentBookUrl NOTIFY readerChanged)
     Q_PROPERTY(QString currentChapterTitle READ currentChapterTitle NOTIFY readerChanged)
     Q_PROPERTY(QString currentContent READ currentContent NOTIFY readerChanged)
     Q_PROPERTY(int currentChapterIndex READ currentChapterIndex NOTIFY readerChanged)
@@ -229,10 +233,12 @@ public:
 
     QString statusMessage() const { return m_status; }
     bool busy() const { return m_busy; }
+    bool changeSourcePending() const { return m_changeSourcePending; }
     QString sourceDebugText() const { return m_sourceDebugText; }
     bool sourceDebugging() const { return m_sourceDebugging; }
     bool downloading() const { return m_downloading; }
     QString currentBookName() const { return m_currentBookName; }
+    QString currentBookUrl() const { return m_currentBook.url; }
     QString currentChapterTitle() const { return m_currentChapterTitle; }
     QString currentContent() const { return m_currentContent; }
     Q_INVOKABLE QString currentRawContent() const { return m_rawContent; }
@@ -406,10 +412,14 @@ public:
     Q_INVOKABLE void removeBookmark(int row);
     Q_INVOKABLE void gotoBookmark(int row);
 
-    // 换源（对应 legado ChangeBookSourceDialog）：按当前书名多源搜索同名书
-    Q_INVOKABLE void searchForChangeSource();
-    // 用搜索结果 row 对应的源替换当前书，保留阅读进度并重载
+    // 换源（对应 legado ChangeBookSourceDialog）：按当前书名多源搜索同名书。
+    // force=false 时若同一本书的搜索结果还在，直接复用，避免关闭弹窗后重新搜索。
+    Q_INVOKABLE void searchForChangeSource(bool force = false);
+    // 用搜索结果 row 对应的源替换当前书，保留阅读进度并重载。
+    // 加载目录 / 正文期间换源弹窗保持打开；成功或失败通过 changeSourceFinished 通知。
     Q_INVOKABLE void changeSource(int row);
+    // 关闭换源弹窗：退出换源过滤（搜索结果仍保留，下次打开直接复用）。
+    Q_INVOKABLE void endChangeSourceSearch();
 
     // 全书缓存（对应 legado 下载）：逐章抓取未缓存正文
     Q_INVOKABLE void downloadAllChapters();
@@ -420,6 +430,7 @@ public:
 signals:
     void statusChanged();
     void busyChanged();
+    void changeSourcePendingChanged();
     void readerChanged();
     void searchHistoryChanged();
     void openReaderRequested();
@@ -440,6 +451,9 @@ signals:
     void rssStarredChanged();
     void sourceDebugChanged();
     void sourceLoginTested(int status);
+    // 换源结果：无论成功失败弹窗都保留候选列表，用户可以立刻换下一个源，
+    // 不需要重新搜索；message 用于弹窗内的结果提示。
+    void changeSourceFinished(bool success, const QString &message);
 
 private:
     void setStatus(const QString &text);
@@ -481,6 +495,10 @@ private:
     void invalidateBookRequests();
     bool isBookRequestCurrent(int bookGeneration, const QString &bookUrl,
                               const QString &origin) const;
+    // 换源异步收尾：正文就绪才成功；失败保留候选并通知弹窗。
+    void finishChangeSource(bool success, const QString &message);
+    void maybeFinishChangeSourceSuccess();
+    void failChangeSourceIfPending(const QString &bookUrl, const QString &message);
     bool isChapterRequestCurrent(int bookGeneration, const QString &bookUrl,
                                  const QString &origin, const QString &chapterUrl,
                                  int chapterIndex) const;
@@ -593,6 +611,15 @@ private:
     int m_searchGeneration = 0;        // 新搜索会让上一轮的回调/定时器失效
     bool m_changeSourceMode = false;   // 换源搜索：仅保留与当前书同名的结果
     QString m_changeSourceAuthor;      // 换源：当前书作者（同名优先）
+    // 换源搜索结果记忆：关闭弹窗后重新打开同一本书时直接复用，不再重新扫全部书源。
+    QString m_changeSourceSearchKey;
+    bool m_changeSourceSearchDone = false;
+    bool m_changeSourceSearchActive = false;
+    // 换源进行中：等待目录/正文加载，成功后才关闭弹窗；失败保留候选列表。
+    bool m_changeSourcePending = false;
+    QString m_changeSourcePendingUrl;
+    QString m_changeSourceOldUrl;
+    bool m_changeSourceNewWasOnShelf = false;   // 换源失败回滚时用：新书原本是否已在书架
     bool m_downloading = false;        // 全书缓存进行中
     bool m_downloadCancelled = false;
     int m_downloadCursor = 0;          // 下一章待抓取下标

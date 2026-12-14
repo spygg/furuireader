@@ -36,14 +36,43 @@ QString cachedFontFamily(const QString &path)
 // QFontMetricsF::horizontalAdvance(QString(ch))，一章几千字就是几千次；
 // 表按字体签名复用，只有新出现的字符才真正测宽。
 struct AdvanceEntry {
-    QHash<ushort, double> widths;
-    double em = 0.0;
+    QHash<uint, double> widths;   // key: Unicode 码点（代理对合并成一个）
+    double em = 0.0;              // 一个汉字（全角）的宽度
 };
 
-bool isWidePunctuation(ushort u)
+// 中文标点/全角符号：C++ 的字体回退经常把它们量成半角（弯引号约 0.5em），
+// 而 QML 实际按整角渲染，导致行末多塞字、最后一个字被屏幕边缘裁掉一半。
+// 统一按至少 1em 计宽（对照 legado ZhLayout 对中文标点的处理）。
+bool isWidePunctuation(uint u)
 {
-    return (u >= 0x2018 && u <= 0x201F) || u == 0x2026
+    return (u >= 0x2010 && u <= 0x201F) || u == 0x2026 || u == 0x2030
         || (u >= 0x3000 && u <= 0x303F) || (u >= 0xFF00 && u <= 0xFFEF);
+}
+
+// 从 pos 开始的字符占几个 UTF-16 单元（代理对算一个字符）。
+int charLength(const QString &text, int pos)
+{
+    if (text.at(pos).isHighSurrogate() && pos + 1 < text.size()
+        && text.at(pos + 1).isLowSurrogate())
+        return 2;
+    return 1;
+}
+
+uint codePointAt(const QString &text, int pos, int len)
+{
+    uint u = text.at(pos).unicode();
+    if (len == 2)
+        u = 0x10000 + ((u - 0xD800) << 10) + (text.at(pos + 1).unicode() - 0xDC00);
+    return u;
+}
+
+// end 之前一个完整字符的起点（不会把代理对劈开）。
+int prevCharStart(const QString &text, int end, int start)
+{
+    int prev = end - 1;
+    if (prev > start && text.at(prev).isLowSurrogate() && text.at(prev - 1).isHighSurrogate())
+        --prev;
+    return prev;
 }
 
 QString fontSignature(const QFont &font)
@@ -106,47 +135,66 @@ QVector<QPair<QString, double>> wrapParagraph(const QString &text, const QFont &
     if (text.isEmpty())
         return lines;
 
-    // 自己按字宽贪心折行，不用 QTextLayout：
-    // C++ 的字体回退会把弯引号 “”（以及部分标点）测成半角（约 7.9px），
-    // 而 QML Text 渲染时是整角（1em），用 QTextLayout 会在行末多塞一两个字，
-    // 结果最后一个字被挤出正文区、只显示半个。这里统一按「中文标点 = 1em」计算。
+    // 按字符贪心折行，逐字宽度有缓存；最后再用整行宽度校验一次：
+    // 整行 shaping（字距/连字/回退字体）可能与逐字累加略有差异，
+    // 校验后保证每一行都不超过正文宽度，行末不会溢出到页面外。
     QFontMetricsF fm(font);
     AdvanceEntry &entry = advanceEntry(font);
     if (entry.em <= 0.0)
         entry.em = qMax(fm.horizontalAdvance(QChar(0x5BBE)), double(font.pixelSize()));
     const double em = entry.em;
-    auto advanceOf = [&](QChar ch) {
-        const ushort u = ch.unicode();
+    auto advanceOf = [&](int pos, int len) {
+        const uint u = codePointAt(text, pos, len);
         auto it = entry.widths.constFind(u);
         if (it != entry.widths.constEnd())
             return it.value();
-        double w = fm.horizontalAdvance(QString(ch));
-        if (isWidePunctuation(u))
+        double w = fm.horizontalAdvance(text.mid(pos, len));
+        // 代理对（emoji / 扩展区汉字）按至少 1em 计：C++ 回退字体经常量得偏窄，
+        // QML 实际会画成整角，行末就会溢出半个字。
+        if (len == 2 || isWidePunctuation(u))
             w = qMax(w, em);
         entry.widths.insert(u, w);
         return w;
     };
-    // 避头点：这些标点不能出现在行首
+    // 避头 / 避尾标点（对照 legado ZhLayout）：
+    //   noLineStart：收尾标点不能出现在行首，必须跟着上一行的字一起下来；
+    //   noLineEnd  ：起首标点（左引号、左括号）不能留在行尾，要挪到下一行。
     static const QString noLineStart = QStringLiteral("，。、；：？！）】｝”’》」』…,.;:?!)]}%");
+    static const QString noLineEnd = QStringLiteral("“‘（【｛《「『([{");
     const int total = text.size();
     int start = 0;
     while (start < total) {
         double used = 0;
         int end = start;
         while (end < total) {
-            const double cw = advanceOf(text.at(end));
+            const int len = charLength(text, end);
+            const double cw = advanceOf(end, len);
             if (used + cw > textWidth + 0.01)
                 break;
             used += cw;
-            ++end;
+            end += len;
         }
         if (end == start)          // 单个字就超宽：至少放一个，避免死循环
-            end = start + 1;
-        // 若断点落在「不能行首」的标点上，把前一个字一起挪到下一行
-        while (end < total && end > start && noLineStart.contains(text.at(end)))
-            --end;
+            end = start + charLength(text, start);
+        // 整行宽度校验：逐字累加与实际 shaping 有差异时向内收字，
+        // 避免行末字符超出正文宽度被页面边缘裁掉。
+        while (end > start
+               && fm.horizontalAdvance(text.mid(start, end - start)) > textWidth + 0.01)
+            end = prevCharStart(text, end, start);
         if (end == start)
-            end = qMin(total, start + 1);
+            end = start + charLength(text, start);
+        if (end < total) {
+            // 组合标点（如 “。”、！」）会连续触发两条规则，循环回退直到断点合法。
+            for (int guard = 0; guard < 8 && end > start; ++guard) {
+                const bool endsWithOpen = noLineEnd.contains(text.at(end - 1));
+                const bool startsWithClose = noLineStart.contains(text.at(end));
+                if (!endsWithOpen && !startsWithClose)
+                    break;
+                end = prevCharStart(text, end, start);
+            }
+            if (end <= start)
+                end = start + charLength(text, start);
+        }
         lines.append(qMakePair(text.mid(start, end - start), lineHeight));
         start = end;
     }

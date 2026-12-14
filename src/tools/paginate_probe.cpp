@@ -40,14 +40,21 @@ int main(int argc, char **argv)
     }
 
     const auto pages = Paginator::paginate(title, body, p, QSizeF(w, h));
-    printf("pages=%d textWidth=%.0f\n", int(pages.size()), w - p.paddingLeft - p.paddingRight);
+    // 统一 UTF-8 输出：Windows 控制台默认代码页会把中文行打乱，
+    // 外部脚本就无法用输出去做 QML 渲染宽度的交叉验证。
+    QTextStream out(stdout);
+    out.setEncoding(QStringConverter::Utf8);
+    out << QStringLiteral("pages=%1 textWidth=%2\n")
+               .arg(pages.size()).arg(w - p.paddingLeft - p.paddingRight);
     for (int i = 0; i < pages.size(); ++i) {
-        printf("page %d lines=%d\n", i, int(pages[i].lines.size()));
+        out << QStringLiteral("page %1 lines=%2\n")
+                   .arg(i).arg(pages[i].lines.size());
         for (const PageLine &l : pages[i].lines) {
             if (dumpAll)
-                printf("  len=%2d | %ls\n", int(l.text.size()),
-                       reinterpret_cast<const wchar_t *>(l.text.utf16()));
+                out << QStringLiteral("  len=%1 | %2\n")
+                           .arg(l.text.size(), 2).arg(l.text);
         }
     }
+    out.flush();
     return pages.isEmpty() ? 1 : 0;
 }

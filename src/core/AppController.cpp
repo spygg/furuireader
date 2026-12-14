@@ -443,6 +443,15 @@ void AppController::invalidateBookRequests()
     ++m_prefetchToken;
     m_prefetchQueue.clear();
     m_prefetchBookUrl.clear();
+    // 换源加载期间用户又打开别的书 / 返回书架：结束等待，避免弹窗一直转圈。
+    if (m_changeSourcePending) {
+        m_changeSourcePending = false;
+        m_changeSourcePendingUrl.clear();
+        m_changeSourceOldUrl.clear();
+        m_changeSourceNewWasOnShelf = false;
+        emit changeSourcePendingChanged();
+        emit changeSourceFinished(false, QStringLiteral("已取消换源"));
+    }
 }
 
 bool AppController::isBookRequestCurrent(int bookGeneration, const QString &bookUrl,
@@ -3227,6 +3236,9 @@ void AppController::updateNextBook()
 void AppController::search(const QString &key)
 {
     m_changeSourceMode = false;   // 普通搜索退出换源过滤
+    m_changeSourceSearchKey.clear();
+    m_changeSourceSearchDone = false;
+    m_changeSourceSearchActive = false;
     QString word = key.trimmed();
     const QJsonDocument doc = QJsonDocument::fromJson(
         Settings::string(QStringLiteral("searchKeywordConfig")).toUtf8());
@@ -3252,15 +3264,43 @@ void AppController::search(const QString &key)
     startSearch(word.trimmed(), true);
 }
 
-void AppController::searchForChangeSource()
+void AppController::searchForChangeSource(bool force)
 {
     if (m_currentBook.name.isEmpty()) {
         setStatus(QStringLiteral("当前没有打开的书"));
         return;
     }
+    // 同一本书的候选列表已经搜过：直接复用（legado 换源弹窗关闭后再次打开会读缓存搜索结果）。
+    // 这样即使新源解析效果不好，也能立刻换下一个候选，不用从头扫全部书源。
+    const QString key = m_currentBook.name.trimmed() + QLatin1Char('\n')
+        + m_currentBook.author.trimmed() + QLatin1Char('\n')
+        + QString::number(m_currentBook.type);
+    if (!force && key == m_changeSourceSearchKey
+        && (m_changeSourceSearchDone || m_changeSourceSearchActive)) {
+        // 复用上次候选时也要保持换源过滤：搜索仍在进行的话，
+        // 后续结果必须继续按当前书名筛选，不能混入普通搜索的其他书。
+        m_changeSourceMode = true;
+        setStatus(m_changeSourceSearchActive
+                  ? QStringLiteral("换源搜索中：%1").arg(m_currentBook.name)
+                  : QStringLiteral("换源候选 %1 个").arg(m_searchBooks.size()));
+        return;
+    }
+    m_changeSourceSearchKey = key;
+    m_changeSourceSearchDone = false;
+    m_changeSourceSearchActive = true;
     m_changeSourceMode = true;
     m_changeSourceAuthor = m_currentBook.author.trimmed();
     startSearch(m_currentBook.name.trimmed(), false);
+}
+
+void AppController::endChangeSourceSearch()
+{
+    // 只退出过滤，不清空候选：下次打开同一本书直接复用，避免重复扫全部书源。
+    // 搜索仍在进行时不能退出过滤，否则关闭弹窗后返回的结果会把别的书混进候选；
+    // 普通搜索 search() 会显式清掉换源状态，所以这里保留到搜索结束也无副作用。
+    if (m_changeSourceSearchActive)
+        return;
+    m_changeSourceMode = false;
 }
 
 void AppController::changeSource(int row)
@@ -3269,6 +3309,7 @@ void AppController::changeSource(int row)
     if (row < 0 || row >= m_searchBooks.size()) {
         setStatus(QStringLiteral("换源失败：无效的候选"));
         finishBookRequest(m_bookGeneration);
+        emit changeSourceFinished(false, QStringLiteral("换源失败：无效的候选"));
         return;
     }
     Book src = m_searchBooks.at(row);
@@ -3281,15 +3322,71 @@ void AppController::changeSource(int row)
     src.durChapterTitle = m_currentBook.durChapterTitle;
     src.durChapterTime = QDateTime::currentMSecsSinceEpoch();
     src.inShelf = true;
-    const QString oldUrl = m_currentBook.url;
-    // 换源在入口已推进世代；随后 openBookInternal 复用这一次失效。
+    m_changeSourceOldUrl = m_currentBook.url;
+    m_changeSourceNewWasOnShelf = JsonStore::instance()->findBook(src.url) != nullptr;
+    m_changeSourcePending = true;
+    m_changeSourcePendingUrl = src.url;
+    // 先加入书架并重载；旧书源等正文确认可用后再移除（避免解析失败时丢书）。
     JsonStore::instance()->upsertBook(src);
-    if (!oldUrl.isEmpty() && oldUrl != src.url)
-        JsonStore::instance()->removeBook(oldUrl);
     refreshShelf();
-    m_changeSourceMode = false;
-    setStatus(QStringLiteral("已换源：%1").arg(src.originName));
+    emit changeSourcePendingChanged();
+    setStatus(QStringLiteral("正在换源：%1…").arg(src.originName));
     openBookInternal(src.url, src.origin, false);
+}
+
+void AppController::finishChangeSource(bool success, const QString &message)
+{
+    if (!m_changeSourcePending)
+        return;
+    const QString newUrl = m_changeSourcePendingUrl;
+    const QString oldUrl = m_changeSourceOldUrl;
+    const bool newWasOnShelf = m_changeSourceNewWasOnShelf;
+    m_changeSourcePending = false;
+    m_changeSourcePendingUrl.clear();
+    m_changeSourceOldUrl.clear();
+    m_changeSourceNewWasOnShelf = false;
+    emit changeSourcePendingChanged();
+
+    if (success) {
+        if (!oldUrl.isEmpty() && oldUrl != newUrl) {
+            JsonStore::instance()->removeBook(oldUrl);
+            m_search.setInShelf(oldUrl, false);
+        }
+        m_search.setInShelf(newUrl, true);
+        refreshShelf();
+    } else if (!newUrl.isEmpty() && !newWasOnShelf) {
+        // 换源失败：撤回刚试换的书源，阅读页回到原来的书；候选列表保持不动。
+        JsonStore::instance()->removeBook(newUrl);
+        m_search.setInShelf(newUrl, false);
+        refreshShelf();
+        if (!oldUrl.isEmpty() && oldUrl != newUrl && m_currentBook.url != oldUrl) {
+            if (Book *oldBook = JsonStore::instance()->findBook(oldUrl))
+                openBookInternal(oldUrl, oldBook->origin, false);
+        }
+    }
+    // 弹窗里的失败提示优先于 openBookInternal 重载旧书时的状态文字。
+    setStatus(message);
+    emit changeSourceFinished(success, message);
+}
+
+void AppController::maybeFinishChangeSourceSuccess()
+{
+    if (!m_changeSourcePending)
+        return;
+    if (m_currentBook.url != m_changeSourcePendingUrl)
+        return;
+    if (m_currentContent.trimmed().isEmpty())
+        return;
+    finishChangeSource(true, QStringLiteral("已换源：%1").arg(m_currentBook.originName));
+}
+
+void AppController::failChangeSourceIfPending(const QString &bookUrl, const QString &message)
+{
+    if (!m_changeSourcePending)
+        return;
+    if (!bookUrl.isEmpty() && bookUrl != m_changeSourcePendingUrl)
+        return;
+    finishChangeSource(false, message);
 }
 
 void AppController::startSearch(const QString &key, bool trackHistory)
@@ -3321,6 +3418,9 @@ void AppController::startSearch(const QString &key, bool trackHistory)
     }
     if (m_searchQueue.isEmpty()) {
         setBusy(false);
+        m_changeSourceSearchActive = false;
+        if (m_changeSourceMode)
+            m_changeSourceSearchDone = true;
         setStatus(QStringLiteral("没有可用于搜索的书源"));
         return;
     }
@@ -3377,6 +3477,9 @@ void AppController::searchNextSource()
             self->m_pendingSearches = qMax(0, self->m_pendingSearches - 1);
             if (self->m_pendingSearches == 0 && self->m_searchQueue.isEmpty()) {
                 self->setBusy(false);
+                self->m_changeSourceSearchActive = false;
+                if (self->m_changeSourceMode)
+                    self->m_changeSourceSearchDone = true;
                 self->setStatus(QStringLiteral("搜索完成，找到 %1 本").arg(self->m_searchBooks.size()));
             }
         });
@@ -3390,6 +3493,9 @@ void AppController::searchNextSource()
     } else if (m_pendingSearches == 0) {
         // 极端情况：所有请求都同步失败，没有回调再触发收尾。
         setBusy(false);
+        m_changeSourceSearchActive = false;
+        if (m_changeSourceMode)
+            m_changeSourceSearchDone = true;
         setStatus(QStringLiteral("搜索完成，找到 %1 本").arg(m_searchBooks.size()));
     }
 }
@@ -3786,6 +3892,7 @@ void AppController::openBookInternal(const QString &url, const QString &origin,
     }
     if (book.url.isEmpty()) {
         setStatus(QStringLiteral("未找到该书籍"));
+        failChangeSourceIfPending(url, QStringLiteral("换源失败：未找到该书籍"));
         finishBookRequest(bookGeneration);
         return;
     }
@@ -3844,6 +3951,7 @@ void AppController::openBookInternal(const QString &url, const QString &origin,
     }
     if (source.url().isEmpty()) {
         setStatus(QStringLiteral("找不到对应书源：%1").arg(book.origin));
+        failChangeSourceIfPending(book.url, QStringLiteral("换源失败：找不到对应书源"));
         finishBookRequest(bookGeneration);
         return;
     }
@@ -3890,6 +3998,8 @@ void AppController::openBookInternal(const QString &url, const QString &origin,
                 self->loadChapter(book.durChapterIndex);
             } else {
                 self->setStatus(QStringLiteral("目录加载失败：") + error);
+                self->failChangeSourceIfPending(book.url,
+                    QStringLiteral("换源失败：目录加载失败（%1）").arg(error));
             }
             return;
         }
@@ -3919,6 +4029,7 @@ void AppController::parseToc(const Book &book, const QByteArray &data, int bookG
         return;
     if (items.isEmpty()) {
         setStatus(QStringLiteral("目录规则没有解析出章节"));
+        failChangeSourceIfPending(book.url, QStringLiteral("换源失败：目录规则没有解析出章节"));
         finishBookRequest(bookGeneration);
         return;
     }
@@ -4010,6 +4121,7 @@ void AppController::loadChapter(int index)
         }
         m_currentContent = applyContentRules(m_rawContent, m_currentBook.origin);
         emit readerChanged();
+        maybeFinishChangeSourceSuccess();
         finishBookRequest(bookGeneration);
         return;
     }
@@ -4019,6 +4131,7 @@ void AppController::loadChapter(int index)
                 ? applyContentRules(m_rawContent, m_currentBook.origin)
                 : m_rawContent;
         emit readerChanged();
+        maybeFinishChangeSourceSuccess();
         prefetchChapters(index, 3);
         finishBookRequest(bookGeneration); // harmless no-op unless busy was left by invalidated requests
         return;
@@ -4029,6 +4142,7 @@ void AppController::loadChapter(int index)
     }
     if (source.url().isEmpty()) {
         setStatus(QStringLiteral("找不到对应书源"));
+        failChangeSourceIfPending(bookUrl, QStringLiteral("换源失败：找不到对应书源"));
         finishChapterRequest(bookGeneration, bookUrl, origin, chapterUrl, chapterIndex);
         return;
     }
@@ -4058,6 +4172,8 @@ void AppController::loadChapter(int index)
             return;   // 失效响应不得写正文 / 章节 / busy / status
         if (!error.isEmpty() || status < 200 || status >= 300) {
             self->setStatus(QStringLiteral("正文加载失败：") + error);
+            self->failChangeSourceIfPending(bk.url,
+                QStringLiteral("换源失败：正文加载失败（%1）").arg(error));
             self->finishChapterRequest(bookGeneration, bk.url, bk.origin,
                                        chapterUrl, chapterIndex);
             return;
@@ -4087,11 +4203,20 @@ void AppController::parseRemoteContent(const Book &book, const Chapter &chapter,
     // 缓存保存净化前的正文，替换规则变更后无需清缓存即可重算。
     m_rawContent = rawContent;
     saveCachedContent(chapter, m_rawContent);
+    if (m_changeSourcePending && m_currentBook.url == m_changeSourcePendingUrl
+        && m_rawContent.trimmed().isEmpty()) {
+        setStatus(QStringLiteral("换源失败：正文规则没有解析出内容"));
+        failChangeSourceIfPending(m_currentBook.url,
+            QStringLiteral("换源失败：正文规则没有解析出内容"));
+        finishChapterRequest(bookGeneration, book.url, book.origin, chapter.url, chapterIndex);
+        return;
+    }
     // 音频/图片书源的内容是播放地址或图片地址，不能套用文本净化/简繁转换。
     m_currentContent = m_currentBook.type == 0
             ? applyContentRules(m_rawContent, book.origin)
             : m_rawContent;
     emit readerChanged();
+    maybeFinishChangeSourceSuccess();
     // 正文章节显示后，后台预取后续几章，翻章时可直接读缓存
     prefetchChapters(chapterIndex, 3);
     finishChapterRequest(bookGeneration, book.url, book.origin, chapter.url, chapterIndex);

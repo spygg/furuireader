@@ -54,12 +54,21 @@ Page {
     property bool editOpen: false
     onSearchOpenChanged: if (searchOpen) searchPopup.open()
 
-    // 翻页动画状态机
+    // 翻页动画状态机（progress 0→1 表示动画完成度，拖拽时跟随手指）
     property bool flipping: false
     property int flipFrom: -1
     property int flipTo: -1
     property bool flipForward: true
     property real flipProgress: 0
+    property bool dragFlip: false        // 当前动画由手指拖拽驱动
+    property bool flipPrepare: false     // 点击翻页时等待当前页快照就绪
+    property bool flipAnimLive: false    // 防止 stop() 触发 onStopped 误提交
+    property bool curlPainted: false     // 仿真 Canvas 至少画过一帧（用于隐藏兜底页）
+
+    // 仿真卷页快照：把当前页拍成位图，Canvas 才能按任意曲线裁剪/镜像
+    property string flipSnapKey: ""
+    property string flipSnapPendingKey: ""
+    property bool flipSnapReady: false
 
     // 滚动模式
     property bool scrollMode: rc.pageAnim === "scroll"
@@ -147,6 +156,8 @@ Page {
             return
         if (pageArea.width <= 0 || pageArea.height <= 0)
             return
+        // 重新分页会改变页内容，正在进行的翻页动画必须放弃
+        cancelFlip()
         pages = app.paginate(pageArea.width, pageArea.height)
         if (jumpLastPage && pages.length > 0) {
             // 上一章翻页：新章节加载完成后停到最后一页（legado 的 PageView 行为）
@@ -155,6 +166,8 @@ Page {
         } else if (pageIndex >= pages.length) {
             pageIndex = Math.max(0, pages.length - 1)
         }
+        invalidateFlipSnapshot()
+        scheduleSnapshot()
         updateProgress()
     }
 
@@ -210,12 +223,365 @@ Page {
             updateProgress()
             return
         }
+        if (flipping)
+            return
         flipFrom = pageIndex
         flipTo = target
         flipForward = forward
-        flipping = true
         flipProgress = 0
+        dragFlip = false
+        flipPrepare = false
+        flipping = true
+        curlPainted = false
+        if (rc.pageAnim === "simulate") {
+            // 卷页必须有当前页位图；快照通常已预取，没有就先等一小会儿
+            if (flipSnapReady && flipSnapKey === snapshotKey()) {
+                animateFlip(1, 240)
+            } else {
+                flipPrepare = true
+                flipPrepareTimer.restart()
+                requestFlipSnapshot()
+            }
+        } else {
+            animateFlip(1, 240)
+        }
+    }
+
+    // 拖拽开始：不重置 progress，由手指位置决定卷起/滑动程度
+    function beginDragFlip(target, forward) {
+        if (flipping)
+            return
+        if (rc.pageAnim === "none" || rc.pageAnim === "scroll")
+            return
+        flipFrom = pageIndex
+        flipTo = target
+        flipForward = forward
+        flipProgress = 0
+        flipPrepare = false
+        dragFlip = true
+        flipping = true
+        curlPainted = false
+        if (rc.pageAnim === "simulate")
+            requestFlipSnapshot()
+    }
+
+    function animateFlip(to, ms) {
+        flipAnimLive = false
+        flipAnim.stop()
+        flipAnim.from = flipProgress
+        flipAnim.to = to
+        flipAnim.duration = Math.max(80, ms)
+        flipAnimLive = true
         flipAnim.restart()
+    }
+
+    function stopFlipAnimation() {
+        flipAnimLive = false
+        flipAnim.stop()
+    }
+
+    // 松手后从当前位置收尾：commit=true 补完翻页，否则弹回当前页。
+    // 距离和速度共同决定，短促快滑也能翻页（贴近 legado 的手势判定）。
+    function settleFlip(commit) {
+        if (!flipping)
+            return
+        dragFlip = false
+        flipPrepare = false
+        const p = Math.max(0, Math.min(1, flipProgress))
+        if (commit)
+            animateFlip(1, 100 + 180 * (1 - p))
+        else
+            animateFlip(0, 90 + 170 * p)
+    }
+
+    function cancelFlip() {
+        stopFlipAnimation()
+        flipPrepareTimer.stop()
+        flipping = false
+        dragFlip = false
+        flipPrepare = false
+        flipProgress = 0
+    }
+
+    function finishFlipAnimation() {
+        flipPrepareTimer.stop()
+        if (flipProgress >= 0.999) {
+            const target = flipTo
+            flipping = false
+            dragFlip = false
+            flipProgress = 0
+            if (target >= 0 && target < pageCount)
+                pageIndex = target
+            updateProgress()
+            scheduleSnapshot()
+        } else {
+            flipping = false
+            dragFlip = false
+            flipProgress = 0
+            scheduleSnapshot()
+        }
+    }
+
+    // ---- 仿真卷页快照 ----
+    // 快照只依赖页面内容与排版参数；键不同就重新抓一次。
+    function snapshotKey() {
+        if (pageArea.width <= 0 || pageArea.height <= 0)
+            return ""
+        return [app.currentBookName, app.currentChapterIndex, page.pageIndex,
+                Math.round(pageArea.width), Math.round(pageArea.height),
+                rc.textSize, rc.textBold, rc.letterSpacing, rc.lineSpacingExtra,
+                rc.paragraphSpacing, rc.paddingH, rc.paddingT, rc.paddingB,
+                rc.fontName, rc.bgColor, rc.bgImage, rc.nightMode].join("|")
+    }
+
+    function requestFlipSnapshot() {
+        if (rc.pageAnim !== "simulate")
+            return
+        const key = snapshotKey()
+        if (key === "" || key === flipSnapPendingKey)
+            return
+        if (key === flipSnapKey && flipSnapReady)
+            return
+        flipSnapPendingKey = key
+        staticPage.grabToImage(function (result) {
+            if (page.flipSnapPendingKey !== key)
+                return
+            page.flipSnapPendingKey = ""
+            // 抓图期间又翻了页的话，这张图已经过期
+            if (key !== page.snapshotKey())
+                return
+            page.flipSnapKey = key
+            page.flipSnapReady = false
+            flipSnapshot.source = result.url
+        })
+    }
+
+    function handleSnapshotStatus() {
+        const ready = flipSnapshot.status === Image.Ready
+                && flipSnapKey === snapshotKey()
+        flipSnapReady = ready
+        if (!ready) {
+            if (rc.pageAnim === "simulate")
+                curlCanvas.requestPaint()
+            return
+        }
+        // 点击翻页时一直等到快照就绪再启动动画，避免先出现一块空白页
+        if (flipping && flipPrepare) {
+            flipPrepare = false
+            flipPrepareTimer.stop()
+            animateFlip(1, 240)
+        }
+        if (rc.pageAnim === "simulate")
+            curlCanvas.requestPaint()
+    }
+
+    function invalidateFlipSnapshot() {
+        flipSnapKey = ""
+        flipSnapPendingKey = ""
+        flipSnapReady = false
+        flipSnapshot.source = ""
+    }
+
+    function scheduleSnapshot() {
+        if (rc.pageAnim === "simulate" && !flipping)
+            snapshotTimer.restart()
+    }
+
+    onPageIndexChanged: {
+        if (!page.flipping) {
+            page.invalidateFlipSnapshot()
+            page.scheduleSnapshot()
+        }
+    }
+
+    // ---- 仿真卷页绘制（逐点对照 legado SimulationPageDelegate）----
+    // 抓住的页角 C 与手指 T 决定两条贝塞尔折痕：纸张从页角卷起，背面经过镜像
+    // 变换显示当前页的反面。Canvas 里先用 destination-out 挖掉翻起区域，
+    // 再在 path0 ∩ path1 内画纸背、在折痕旁画投影，最后描折痕高光。
+    function paintCurl(ctx, w, h) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0)
+        ctx.globalCompositeOperation = "source-over"
+        ctx.globalAlpha = 1
+        ctx.clearRect(0, 0, w, h)
+        if (!flipSnapReady || w <= 0 || h <= 0)
+            return
+        const p = flipProgress
+        // 收尾交给真正的翻页：折痕退化后继续画只会剩下一整页纸背。
+        // 此时 Canvas 保持全透明，下层目标页完整可见。
+        if (p >= 0.985)
+            return
+
+        // 当前页整页先画上：progress 为 0 时它就是静止底图，避免闪出下一层
+        ctx.drawImage(flipSnapshot, 0, 0, w, h)
+        if (p <= 0.001)
+            return
+
+        const fwd = flipForward
+        const C = { x: fwd ? w : 0, y: h }        // 被抓住的页角
+        // legado：点击翻页从 (0.9w, 0.9h) 起手，动画终点是对侧页底。
+        const T0 = { x: fwd ? w * 0.9 : w * 0.1, y: h * 0.9 }
+        const T1 = { x: fwd ? -w : 2 * w, y: h }
+        const T = { x: T0.x + (T1.x - T0.x) * p, y: T0.y + (T1.y - T0.y) * p }
+        // 退化保护：T 与页角重合 / 同高时公式会除以 0。
+        if (Math.abs(T.x - C.x) < 0.5)
+            T.x = C.x + (fwd ? -0.5 : 0.5)
+        if (Math.abs(T.y - C.y) < 0.5)
+            T.y = C.y - 0.5
+
+        const M = { x: (C.x + T.x) / 2, y: (C.y + T.y) / 2 }
+        const denX = C.x - M.x
+        const denY = C.y - M.y
+        if (Math.abs(denX) < 1e-3 || Math.abs(denY) < 1e-3)
+            return
+        // 远在屏外的点等同无穷远；夹到有限范围，否则 Canvas 光栅化会卡死。
+        function clampPt(pt) {
+            return { x: Math.max(-3 * w, Math.min(4 * w, pt.x)),
+                     y: Math.max(-3 * h, Math.min(4 * h, pt.y)) }
+        }
+        const b1 = clampPt({ x: M.x - (C.y - M.y) * (C.y - M.y) / denX, y: C.y })
+        const b2 = clampPt({ x: C.x, y: M.y - (C.x - M.x) * (C.x - M.x) / denY })
+        const start1 = clampPt({ x: b1.x - (C.x - b1.x) / 2, y: C.y })
+        const start2 = clampPt({ x: C.x, y: b2.y - (C.y - b2.y) / 2 })
+
+        // 直线交点（legado getCross）；平行/非有限时退回第一个点。
+        function cross(P1, P2, P3, P4) {
+            const a1 = (P2.y - P1.y) / ((P2.x - P1.x) || 1e-6)
+            const c1 = (P1.x * P2.y - P2.x * P1.y) / ((P1.x - P2.x) || 1e-6)
+            const a2 = (P4.y - P3.y) / ((P4.x - P3.x) || 1e-6)
+            const c2 = (P3.x * P4.y - P4.x * P3.y) / ((P3.x - P4.x) || 1e-6)
+            const den = a1 - a2
+            if (Math.abs(den) < 1e-6)
+                return { x: P1.x, y: P1.y }
+            const x = (c2 - c1) / den
+            const y = a1 * x + c1
+            if (!isFinite(x) || !isFinite(y))
+                return { x: P1.x, y: P1.y }
+            return { x: x, y: y }
+        }
+        const end1 = clampPt(cross(T, b1, start1, start2))
+        const end2 = clampPt(cross(T, b2, start1, start2))
+        const vertex1 = clampPt({ x: (start1.x + 2 * b1.x + end1.x) / 4,
+                                  y: (start1.y + 2 * b1.y + end1.y) / 4 })
+        const vertex2 = clampPt({ x: (start2.x + 2 * b2.x + end2.x) / 4,
+                                  y: (start2.y + 2 * b2.y + end2.y) / 4 })
+
+        // 翻起区域（legado mPath0）
+        function path0(c) {
+            c.beginPath()
+            c.moveTo(start1.x, start1.y)
+            c.quadraticCurveTo(b1.x, b1.y, end1.x, end1.y)
+            c.lineTo(T.x, T.y)
+            c.lineTo(end2.x, end2.y)
+            c.quadraticCurveTo(b2.x, b2.y, start2.x, start2.y)
+            c.lineTo(C.x, C.y)
+            c.closePath()
+        }
+        // 纸背区域（legado mPath1）
+        function path1(c) {
+            c.beginPath()
+            c.moveTo(vertex2.x, vertex2.y)
+            c.lineTo(vertex1.x, vertex1.y)
+            c.lineTo(end1.x, end1.y)
+            c.lineTo(T.x, T.y)
+            c.lineTo(end2.x, end2.y)
+            c.closePath()
+        }
+        function foldCurve(c) {
+            c.beginPath()
+            c.moveTo(start1.x, start1.y)
+            c.quadraticCurveTo(b1.x, b1.y, end1.x, end1.y)
+        }
+        function foldCurve2(c) {
+            c.beginPath()
+            c.moveTo(end2.x, end2.y)
+            c.quadraticCurveTo(b2.x, b2.y, start2.x, start2.y)
+        }
+
+        // 1) 挖掉翻起区域 → 露出下层目标页
+        ctx.save()
+        ctx.globalCompositeOperation = "destination-out"
+        path0(ctx)
+        ctx.fillStyle = "rgba(0,0,0,1)"
+        ctx.fill()
+        ctx.restore()
+
+        const bgc = Qt.lighter(rc.bgColor, 1.0)
+        const paper = Qt.rgba(bgc.r * 0.94 + 0.06,
+                              bgc.g * 0.94 + 0.06,
+                              bgc.b * 0.94 + 0.06, 1)
+
+        // 2) 目标页靠近折痕的投影（只压折痕附近，不能糊满整页）
+        ctx.save()
+        path0(ctx)
+        ctx.clip()
+        const sd = Math.hypot(w, h) * 0.28
+        const dl = Math.hypot(C.x - M.x, C.y - M.y) || 1
+        const sh = ctx.createLinearGradient(M.x, M.y,
+                                            M.x + (C.x - M.x) / dl * sd,
+                                            M.y + (C.y - M.y) / dl * sd)
+        sh.addColorStop(0, "rgba(0,0,0,0.45)")
+        sh.addColorStop(0.35, "rgba(0,0,0,0.16)")
+        sh.addColorStop(1, "rgba(0,0,0,0)")
+        ctx.fillStyle = sh
+        ctx.fillRect(0, 0, w, h)
+        ctx.restore()
+
+        // 3) 翻起的纸张背面：限制在 path0 ∩ path1 内（legado 同时 clip 两条路径）
+        ctx.save()
+        path0(ctx)
+        ctx.clip()
+        path1(ctx)
+        ctx.shadowColor = "rgba(0,0,0,0.40)"
+        ctx.shadowBlur = 16
+        ctx.fillStyle = paper
+        ctx.fill()
+        ctx.shadowColor = "rgba(0,0,0,0)"
+        ctx.shadowBlur = 0
+
+        ctx.save()
+        path1(ctx)
+        ctx.clip()
+        // legado 的镜像矩阵：以 (b1, b2) 连线为镜像轴。
+        const dis = Math.hypot(C.x - b1.x, b2.y - C.y) || 1
+        const f8 = (C.x - b1.x) / dis
+        const f9 = (b2.y - C.y) / dis
+        const ma = 1 - 2 * f9 * f9, mb = 2 * f8 * f9
+        const mc = 2 * f8 * f9, md = 1 - 2 * f8 * f8
+        const me = b1.x - (ma * b1.x + mc * b1.y)
+        const mf = b1.y - (mb * b1.x + md * b1.y)
+        ctx.save()
+        ctx.setTransform(ma, mb, mc, md, me, mf)
+        ctx.globalAlpha = 0.30
+        ctx.drawImage(flipSnapshot, 0, 0, w, h)
+        ctx.restore()
+        ctx.globalAlpha = 1
+        ctx.fillStyle = Qt.rgba(bgc.r, bgc.g, bgc.b, 0.55)
+        ctx.fillRect(0, 0, w, h)
+        const fg = ctx.createLinearGradient(M.x, M.y, T.x, T.y)
+        fg.addColorStop(0, "rgba(0,0,0,0.38)")
+        fg.addColorStop(0.25, "rgba(0,0,0,0.12)")
+        fg.addColorStop(0.6, "rgba(255,255,255,0.12)")
+        fg.addColorStop(1, "rgba(255,255,255,0.30)")
+        ctx.fillStyle = fg
+        ctx.fillRect(0, 0, w, h)
+        ctx.restore()
+        ctx.restore()
+
+        // 4) 折痕的暗边 + 高光，模拟卷曲的圆柱面
+        ctx.save()
+        ctx.strokeStyle = "rgba(0,0,0,0.16)"
+        ctx.lineWidth = 2.5
+        foldCurve(ctx)
+        ctx.stroke()
+        foldCurve2(ctx)
+        ctx.stroke()
+        ctx.strokeStyle = "rgba(255,255,255,0.45)"
+        ctx.lineWidth = 1.2
+        foldCurve(ctx)
+        ctx.stroke()
+        foldCurve2(ctx)
+        ctx.stroke()
+        ctx.restore()
     }
 
     // 九宫格动作执行（与 legado ClickAction 一致）
@@ -298,7 +664,12 @@ Page {
     // Android 返回键：先关掉当前打开的面板/弹窗，都没有时才交回 Main 回书架。
     function handleBack() {
         if (guideVisible) { dismissGuide(); return true }
-        if (changeSourceDialog.visible) { changeSourceDialog.close(); return true }
+        if (changeSourceDialog.visible) {
+            // 换源加载中不允许关闭：否则弹窗没了，后台却已经换了书，状态对不上。
+            if (!app.changeSourcePending)
+                changeSourceDialog.close()
+            return true
+        }
         if (searchPopup.visible) { searchPopup.close(); return true }
         if (moreMenu.visible) { moreMenu.close(); return true }
         if (zoneActionMenu.visible) { zoneActionMenu.close(); return true }
@@ -416,7 +787,9 @@ Page {
                 text: app.currentContent
                 color: rc.textColor
                 font.pixelSize: rc.textSize
-                font.bold: rc.textBold === 1
+                font.weight: rc.textBold === 1 ? Font.Bold
+                             : rc.textBold === 2 ? Font.Light : Font.Normal
+                textFormat: Text.PlainText
                 font.family: rc.fontName !== "" ? rc.fontName : ""
                 font.letterSpacing: rc.letterSpacing
                 lineHeight: 1.35 + rc.lineSpacingExtra / 60.0
@@ -435,9 +808,10 @@ Page {
         }
 
         // 翻页动画层
-        //   cover/slide: 双页平移（cover: to 覆盖滑入；slide: from 滑出）
-        //   simulate:    卷页 —— from 静止，to 页从卷起点右侧露出，
-        //                Canvas 画卷曲弧线/页背面/投影
+        //   cover:    当前页跟随手指滑出，目标页静止在下层（对应 legado CoverPageDelegate）
+        //   slide:    两页一起平移，目标页从另一侧进入（对应 legado SlidePageDelegate）
+        //   simulate: 当前页从右下/左下角卷起，Canvas 绘制卷曲的纸张背面/折痕/投影
+        //             （对应 legado SimulationPageDelegate 的翻角模型）
         Item {
             id: flipLayer
             anchors.fill: parent
@@ -445,132 +819,106 @@ Page {
             z: 5
 
             readonly property bool simulate: rc.pageAnim === "simulate"
-            // 卷起点 x（向后翻页时从右往左卷，起点从 0 移到页宽）
-            readonly property real curlX: page.flipForward
-                                           ? page.width * (1 - page.flipProgress)
-                                           : page.width * page.flipProgress
-            // to 页的滑入位置：向前翻从右侧进入，向后翻从左侧进入
+            readonly property bool slide: rc.pageAnim === "slide"
+            readonly property bool cover: rc.pageAnim === "cover"
+            // 向前翻：当前页向左滑出；向后翻的 cover 对照 legado：
+            // 上一页从左侧滑入盖住当前页（当前页不动）。
+            readonly property bool coverBack: cover && !page.flipForward
+            readonly property real fromX: page.flipForward
+                                          ? -page.width * page.flipProgress
+                                          : page.width * page.flipProgress
             readonly property real toX: page.flipForward
                                         ? page.width * (1 - page.flipProgress)
                                         : -page.width * (1 - page.flipProgress)
 
-            // from 页：simulate 只显示未卷起的部分；cover/slide 平移
-            Item {
-                id: fromClip
-                x: flipLayer.simulate ? (page.flipForward ? 0 : flipLayer.curlX) : 0
-                width: flipLayer.simulate
-                       ? (page.flipForward ? flipLayer.curlX : page.width - flipLayer.curlX)
-                       : page.width
-                height: page.height
-                clip: true
-                PageItem {
-                    id: fromPage
-                    lines: page.pages[page.flipFrom >= 0 ? page.flipFrom : page.pageIndex] || []
-                    // slide: from 页整页滑出；simulate 向后翻时显示右半部分
-                    x: rc.pageAnim === "slide"
-                       ? (page.flipForward ? -page.width * page.flipProgress
-                                           : page.width * page.flipProgress)
-                       : (flipLayer.simulate && !page.flipForward ? -flipLayer.curlX : 0)
-                    y: 0
-                }
-            }
-
-            // to 页露出区（simulate）
-            Item {
-                id: curlReveal
-                visible: flipLayer.simulate
-                x: page.flipForward ? flipLayer.curlX : 0
-                width: page.flipForward ? page.width - flipLayer.curlX : flipLayer.curlX
-                height: page.height
-                clip: true
-                PageItem {
-                    id: toPageCurl
-                    lines: page.pages[page.flipTo >= 0 ? page.flipTo : page.pageIndex] || []
-                    x: page.flipForward ? -flipLayer.curlX : 0
-                }
-            }
-
-            // to 页（cover/slide 平移）
+            // 目标页：卷页时是底页；cover 向前时静止，cover 向后时从左侧滑入；slide 一起平移
             PageItem {
                 id: toPage
-                visible: !flipLayer.simulate
+                z: flipLayer.coverBack ? 1 : 0
                 lines: page.pages[page.flipTo >= 0 ? page.flipTo : page.pageIndex] || []
-                x: flipLayer.toX
-                y: 0
+                x: flipLayer.slide || flipLayer.coverBack ? flipLayer.toX : 0
             }
 
-            // 卷页弧线（仅 simulate）；向后翻时水平镜像，卷边从左侧起
+            // 当前页（cover/slide 用真实文本；simulate 在卷页位图绘制完成前兜底）
+            PageItem {
+                id: fromPage
+                visible: !flipLayer.simulate || !page.curlPainted
+                lines: page.pages[page.flipFrom >= 0 ? page.flipFrom : page.pageIndex] || []
+                x: flipLayer.simulate || flipLayer.coverBack ? 0 : flipLayer.fromX
+            }
+
+            // 移动页边缘投在目标页上的阴影（对照 legado CoverPageDelegate，slide 无阴影）
+            Rectangle {
+                visible: flipLayer.cover && page.flipProgress > 0.01
+                         && page.flipProgress < 0.995
+                width: 28
+                height: parent.height
+                x: page.flipForward ? flipLayer.fromX + page.width
+                                    : flipLayer.toX + page.width
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    // 阴影紧贴移动页的边缘：向前翻在右缘，向后 cover 也在右缘；
+                    // 只有向后 slide 的移动页在左侧（但 slide 不显示阴影）。
+                    GradientStop {
+                        position: 0
+                        color: page.flipForward || flipLayer.coverBack ? "#4A000000" : "#00000000"
+                    }
+                    GradientStop {
+                        position: 1
+                        color: page.flipForward || flipLayer.coverBack ? "#00000000" : "#4A000000"
+                    }
+                }
+            }
+
+            // 仿真卷页：按手指位置折起页角，露出下层目标页
             Canvas {
                 id: curlCanvas
                 anchors.fill: parent
                 visible: flipLayer.simulate
-                transform: Scale {
-                    origin.x: curlCanvas.width / 2
-                    origin.y: curlCanvas.height / 2
-                    xScale: page.flipForward ? 1 : -1
-                }
                 onPaint: {
-                    const ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    const w = width, h = height
-                    const t = page.flipProgress
-                    if (t <= 0.01 || t >= 0.99) return
-                    const cx = w * (1 - t)                       // 卷起点
-                    const r = w * 0.22 * Math.sin(Math.PI * t)   // 卷曲半径（中段最大）
-                    const my = h / 2
-                    // 1) 卷起处投在 to 页上的阴影（卷起点右侧渐变）
-                    const shadow = ctx.createLinearGradient(cx, 0, cx + r * 1.4, 0)
-                    shadow.addColorStop(0, Qt.rgba(0, 0, 0, 0.28 * Math.min(1, t * 4)))
-                    shadow.addColorStop(1, Qt.rgba(0, 0, 0, 0))
-                    ctx.fillStyle = shadow
-                    ctx.beginPath()
-                    // 阴影区域：卷曲弧线右侧
-                    ctx.moveTo(cx, 0)
-                    ctx.quadraticCurveTo(cx + r, my, cx, h)
-                    ctx.lineTo(w, h)
-                    ctx.lineTo(w, 0)
-                    ctx.closePath()
-                    ctx.fill()
-                    // 2) 卷页背面（弧线左侧窄条，米白渐变 + 立体感）
-                    const back = ctx.createLinearGradient(cx - r * 0.5, 0, cx, 0)
-                    back.addColorStop(0, Qt.rgba(0.93, 0.91, 0.85, 0.95))
-                    back.addColorStop(0.8, Qt.rgba(0.80, 0.78, 0.72, 0.95))
-                    back.addColorStop(1, Qt.rgba(0.62, 0.60, 0.55, 0.95))
-                    ctx.fillStyle = back
-                    ctx.beginPath()
-                    // 卷页背面：左侧直线 + 右侧卷曲弧（镜像贝塞尔）
-                    ctx.moveTo(cx, 0)
-                    ctx.quadraticCurveTo(cx + r, my, cx, h)
-                    ctx.quadraticCurveTo(cx + r * 0.35, my, cx - r * 0.5, 0)
-                    ctx.closePath()
-                    ctx.fill()
-                    // 3) 卷起边缘高光线
-                    ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.5)
-                    ctx.lineWidth = 1.5
-                    ctx.beginPath()
-                    ctx.moveTo(cx, 0)
-                    ctx.quadraticCurveTo(cx + r, my, cx, h)
-                    ctx.stroke()
+                    page.paintCurl(getContext("2d"), width, height)
+                    // 只有快照真的画上去了才隐藏兜底页，否则会闪出下层页面
+                    if (page.flipping && flipLayer.simulate && page.flipSnapReady)
+                        page.curlPainted = true
                 }
             }
             Connections {
                 target: page
-                function onFlipProgressChanged() { if (flipLayer.simulate) curlCanvas.requestPaint() }
-            }
-
-            // cover/slide 模式移动页边缘阴影
-            Rectangle {
-                visible: !flipLayer.simulate && page.flipProgress > 0.02
-                width: 30
-                height: parent.height
-                x: toPage.x - width
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0; color: "#50000000" }
-                    GradientStop { position: 1; color: "#00000000" }
+                function onFlipProgressChanged() {
+                    if (flipLayer.simulate)
+                        curlCanvas.requestPaint()
                 }
-                opacity: 0.7
             }
+        }
+    }
+
+    // 仿真卷页用的当前页位图（隐藏的 Item 也能 grabToImage，不参与布局）
+    Image {
+        id: flipSnapshot
+        visible: false
+        cache: false
+        onStatusChanged: page.handleSnapshotStatus()
+    }
+    Timer {
+        id: snapshotTimer
+        interval: 240
+        onTriggered: page.requestFlipSnapshot()
+    }
+    // 快照抓取失败/超时兜底：直接翻页而不是把界面卡在"等待中"
+    Timer {
+        id: flipPrepareTimer
+        interval: 500
+        onTriggered: {
+            if (!page.flipPrepare)
+                return
+            page.flipPrepare = false
+            page.curlPainted = false
+            page.flipping = false
+            if (page.flipTo >= 0 && page.flipTo < page.pageCount)
+                page.pageIndex = page.flipTo
+            page.flipProgress = 0
+            page.updateProgress()
+            page.scheduleSnapshot()
         }
     }
 
@@ -617,15 +965,19 @@ Page {
                     Text {
                         anchors.left: parent.left
                         anchors.bottom: parent.bottom
-                        // 行宽由 Paginator 计算，这里多留 6px 容差：
-                        // 否则行末汉字的字形侧边距会被 Text 边界裁掉半边
-                        width: parent.width + 6
+                        // 行宽与换行位置完全由 Paginator 决定。这里不再设置 width：
+                        // Text 按自身排版宽度绘制，行末字形的侧边距永远不会被行盒裁掉
+                        //（之前固定 width + 6px 容差只是掩盖测量误差）。
+                        wrapMode: Text.NoWrap
+                        textFormat: Text.PlainText
                         height: modelData.h
                         verticalAlignment: Text.AlignVCenter
                         text: modelData.t
                         color: rc.textColor
                         font.pixelSize: modelData.sz
-                        font.bold: modelData.title || rc.textBold === 1
+                        font.weight: modelData.title || rc.textBold === 1
+                                     ? Font.Bold
+                                     : rc.textBold === 2 ? Font.Light : Font.Normal
                         font.family: rc.fontName !== "" ? rc.fontName : ""
                         font.letterSpacing: rc.letterSpacing
                     }
@@ -690,12 +1042,16 @@ Page {
         target: page
         property: "flipProgress"
         from: 0; to: 1
-        duration: 260
-        easing.type: Easing.OutQuad
+        duration: 240
+        // 仿真卷页对照 legado 的 LinearInterpolator：匀速收纸；
+        // 其余动画保持 OutCubic 的轻快手感。
+        easing.type: rc.pageAnim === "simulate" ? Easing.Linear : Easing.OutCubic
         onStopped: {
-            page.pageIndex = page.flipTo
-            page.flipping = false
-            page.updateProgress()
+            // stop() 也会触发 stopped，只有真正跑完的动画才提交/回弹
+            if (!page.flipAnimLive)
+                return
+            page.flipAnimLive = false
+            page.finishFlipAnimation()
         }
     }
 
@@ -713,8 +1069,10 @@ Page {
                                                 ? Math.min(24, Math.max(16, page.width * 0.06)) : 0
         property bool fromSystemEdge: false
         property bool longPressFired: false
+        property bool blocked: false
         property real pressX: 0
         property real pressY: 0
+        property real pressTime: 0
         Timer {
             id: longPressTimer
             interval: 520
@@ -738,8 +1096,15 @@ Page {
             pressX = mouse.x
             pressY = mouse.y
             page.dragDelta = 0
-            page.dragging = true
             longPressFired = false
+            // 翻页动画进行中按下不处理，避免动画结束时误触九宫格
+            blocked = page.flipping
+            if (blocked) {
+                page.dragging = false
+                return
+            }
+            pressTime = Date.now()
+            page.dragging = true
             longPressTimer.restart()
             fromSystemEdge = systemEdgeWidth > 0
                 && (mouse.x <= systemEdgeWidth || mouse.x >= page.width - systemEdgeWidth)
@@ -752,25 +1117,46 @@ Page {
             if (page.scrollMode && page.menuSheet === 0 && !page.menuVisible) {
                 const maxY = Math.max(0, scrollFlick.contentHeight - scrollFlick.height)
                 scrollFlick.contentY = page.qBound2(0, pressContentY - (mouse.y - dragStartY), maxY)
-            } else if (!page.scrollMode && !page.flipping
-                       && page.menuSheet === 0 && !page.menuVisible) {
-                // 边缘起点交给系统返回手势，不做应用内翻页
-                if (fromSystemEdge) return
-                if (Math.abs(page.dragDelta) > 30) {
-                    const forward = page.dragDelta < 0   // 左滑下一页，右滑上一页
-                    const target = forward ? page.pageIndex + 1 : page.pageIndex - 1
-                    if (target >= 0 && target < page.pageCount) {
-                        page.flipping = true
-                        page.flipForward = forward
-                        page.flipTo = target
-                        page.flipFrom = page.pageIndex
-                        page.flipProgress = Math.min(1, Math.abs(page.dragDelta) / page.width)
-                    }
-                }
+                return
             }
+            if (page.scrollMode || page.menuSheet !== 0 || page.menuVisible)
+                return
+            // 边缘起点交给系统返回手势，不做应用内翻页
+            if (fromSystemEdge) return
+            const dx = page.dragDelta
+            const dy = mouse.y - pressY
+            if (page.dragFlip) {
+                // 已经进入翻页：进度直接跟手，反向拖回则进度归零
+                const travel = page.flipForward ? -dx : dx
+                page.flipProgress = Math.max(0, Math.min(0.96,
+                                                      travel / Math.max(1, page.width * 0.8)))
+                return
+            }
+            if (page.flipping) return
+            // 横向位移要明显大于纵向，避免上下滑动误触发翻页
+            if (Math.abs(dx) < 12 || Math.abs(dx) <= Math.abs(dy))
+                return
+            const forward = dx < 0             // 左滑下一页，右滑上一页
+            const target = page.pageIndex + (forward ? 1 : -1)
+            if (target < 0 || target >= page.pageCount)
+                return                        // 章边界：松手后交给 turnNext/turnPrev
+            page.beginDragFlip(target, forward)
+            if (!page.dragFlip)
+                return
+            const travel = forward ? -dx : dx
+            page.flipProgress = Math.max(0, Math.min(0.96,
+                                                  travel / Math.max(1, page.width * 0.8)))
         }
         onReleased: {
             longPressTimer.stop()
+            page.dragDelta = mouse.x - page.dragStartX
+            const moved = Math.abs(page.dragDelta)
+            if (blocked) {
+                blocked = false
+                page.dragging = false
+                page.dragDelta = 0
+                return
+            }
             if (longPressFired) {
                 longPressFired = false
                 page.dragging = false
@@ -778,7 +1164,6 @@ Page {
                 return
             }
             page.dragging = false
-            const moved = Math.abs(page.dragDelta)
             if (page.scrollMode) {
                 if (moved < 12) {
                     if (page.menuVisible || page.menuSheet !== 0)
@@ -798,29 +1183,22 @@ Page {
                 page.dragDelta = 0
                 return
             }
-            if (page.flipping && !flipAnim.running) {
-                if (moved > 30) {
-                    const forward = page.dragDelta < 0
-                    page.flipping = false
-                    if (forward) {
-                        // 左滑：章末切下一章；否则完成当前章内的下一页动画
-                        if (page.pageIndex >= page.pageCount - 1
-                            && app.currentChapterIndex < app.chapterCount - 1)
-                            app.nextChapter()
-                        else if (page.pageIndex < page.pageCount - 1)
-                            page.startFlip(page.pageIndex + 1, true)
-                    } else {
-                        // 右滑上一页：章首切到上一章末页，第一章给提示
-                        page.turnPrev()
-                    }
-                } else {
-                    page.flipping = false
-                }
+            // 拖拽翻页：从当前位置补完或弹回，不再从 0 重新开始（避免跳帧）
+            if (page.dragFlip) {
+                const quick = Date.now() - pressTime < 280
+                const commit = page.flipProgress > 0.22
+                        || (quick && page.flipProgress > 0.06)
+                page.settleFlip(commit)
+                page.dragDelta = 0
+                return
+            }
+            // 点击翻页动画进行中，忽略这次松手
+            if (page.flipping) {
                 page.dragDelta = 0
                 return
             }
             // 从当前章首/章尾继续往外滑：交给 turnNext/turnPrev 做跨章处理
-            if (!page.flipping && moved > 30) {
+            if (moved > 30) {
                 if (page.dragDelta < 0) page.turnNext()
                 else page.turnPrev()
                 page.dragDelta = 0
@@ -841,9 +1219,12 @@ Page {
         onCanceled: {
             longPressTimer.stop()
             longPressFired = false
+            blocked = false
             page.dragging = false
             page.dragDelta = 0
             fromSystemEdge = false
+            if (page.dragFlip)
+                page.settleFlip(false)
         }
         onWheel: {
             if (wheel.angleDelta.y < 0) page.turnNext()
@@ -2326,7 +2707,29 @@ Page {
         height: Math.min(parent.height * 0.75, 640)
         anchors.centerIn: parent
         modal: true
+        // 等待新书源加载时禁止点外部/按 Esc 关闭，避免后台换书而弹窗已消失。
+        closePolicy: app.changeSourcePending
+                      ? Popup.NoAutoClose
+                      : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        // 换源结果提示；换源成功后弹窗保持打开，方便解析效果不好时立刻换下一个源。
+        property string csMessage: ""
+        property bool csError: false
         background: Rectangle { color: page.menuBg; radius: 12 }
+        // 重新打开时清掉上一次的结果提示。
+        onOpened: { csMessage = ""; csError = false }
+        // 关闭弹窗只退出换源过滤，候选列表保留，下次打开直接复用。
+        onClosed: app.endChangeSourceSearch()
+        // 等新书源目录 + 正文加载完成：失败保留候选让用户换下一个源；
+        // 成功也不关闭（legado 的换源列表可以连续换），只在列表里标出当前源。
+        Connections {
+            target: app
+            function onChangeSourceFinished(success, message) {
+                if (!changeSourceDialog.visible)
+                    return
+                changeSourceDialog.csError = !success
+                changeSourceDialog.csMessage = message
+            }
+        }
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 16
@@ -2339,8 +2742,22 @@ Page {
                     Layout.fillWidth: true
                 }
                 Text {
-                    text: app.busy ? "搜索中…" : app.searchResults.count + " 个候选"
+                    text: app.changeSourcePending ? "正在加载…"
+                          : app.busy ? "搜索中…"
+                          : app.searchResults.count + " 个候选"
                     color: page.menuFgSub; font.pixelSize: 12
+                }
+                Item {
+                    width: 20; height: 20
+                    visible: !app.changeSourcePending
+                    GlyphIcon { anchors.centerIn: parent; name: "refresh"; size: 16; color: page.menuFg }
+                    MouseArea {
+                        anchors.fill: parent; anchors.margins: -8
+                        onClicked: {
+                            changeSourceDialog.csMessage = ""
+                            app.searchForChangeSource(true)
+                        }
+                    }
                 }
                 Item {
                     width: 20; height: 20
@@ -2349,7 +2766,15 @@ Page {
                 }
             }
             Label {
-                visible: !app.busy && app.searchResults.count === 0
+                visible: changeSourceDialog.csMessage !== ""
+                Layout.fillWidth: true
+                text: changeSourceDialog.csMessage
+                color: changeSourceDialog.csError ? "#E57373" : uiPalette.primary
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            Label {
+                visible: !app.busy && !app.changeSourcePending && app.searchResults.count === 0
                 text: "没有其他书源提供这本书\n（可在书源页启用更多书源后重试）"
                 color: page.menuFgSub; font.pixelSize: 13
                 horizontalAlignment: Text.AlignHCenter
@@ -2399,22 +2824,46 @@ Page {
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         anchors.rightMargin: 12
                         width: 44; height: 24; radius: 12
-                        color: model.inShelf ? uiPalette.primary : "transparent"
+                        // 只把正在阅读的源标成「当前」；其他已入书架的同名源仍可换。
+                        readonly property bool isCurrent: model.url === app.currentBookUrl
+                        color: isCurrent ? uiPalette.primary : "transparent"
                         border.color: uiPalette.primary
                         Text {
                             anchors.centerIn: parent
-                            text: model.inShelf ? "当前" : "换源"
-                            color: model.inShelf ? "white" : uiPalette.primary
+                            text: app.changeSourcePending ? "…" : (isCurrent ? "当前" : "换源")
+                            color: isCurrent ? "white" : uiPalette.primary
                             font.pixelSize: 11
                         }
                     }
                     MouseArea {
                         id: csMa
                         anchors.fill: parent
+                        enabled: !app.changeSourcePending && model.url !== app.currentBookUrl
                         onClicked: {
+                            // 弹窗全程保持打开：加载成功后可继续换下一个源。
+                            changeSourceDialog.csMessage = ""
                             app.changeSource(index)
-                            changeSourceDialog.close()
                         }
+                    }
+                }
+            }
+            // 等新源加载时挡住列表点击，避免连续切换导致状态错乱。
+            Rectangle {
+                parent: changeSourceDialog.contentItem
+                anchors.fill: parent
+                visible: app.changeSourcePending
+                color: "#33000000"
+                radius: 12
+                Column {
+                    anchors.centerIn: parent
+                    spacing: 10
+                    BusyIndicator {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        running: app.changeSourcePending; width: 36; height: 36
+                    }
+                    Text {
+                        text: "正在加载新书源…"
+                        color: page.menuFg; font.pixelSize: 13
                     }
                 }
             }
