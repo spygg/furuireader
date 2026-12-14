@@ -531,13 +531,8 @@ jobs:
               git log --no-merges --pretty='- %s' HEAD | head -30 \
                 | sed -E 's/^- [a-z]+(\([^)]*\))?!?: /· /' || true
             fi
-            echo
-            echo "安装包（Windows 解压即用 / Linux 需 chmod +x / Android 为 arm64）"
-            echo
-            echo "· FuruiReader-windows-x64.zip"
-            echo "· FuruiReader-macos-x86_64.zip"
-            echo "· FuruiReader-linux-x86_64.AppImage"
-            echo "· FuruiReader-android-arm64-v8a.apk"
+            # 不再往正文里写安装包清单：Release 页底部本来就有 Assets 列表，
+            # 而应用内弹窗里这串文件名只会把说明区顶成可滚动的一坨。
           } > release-notes.md
           echo "---- release-notes.md ----"
           cat release-notes.md
