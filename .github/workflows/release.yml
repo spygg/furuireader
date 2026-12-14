@@ -519,29 +519,25 @@ jobs:
           prev="$(git describe --tags --abbrev=0 --first-parent HEAD^ 2>/dev/null || true)"
           echo "prev tag: ${prev:-(none)}"
           {
-            echo "## 本次更新"
+            # 纯文本、不用 Markdown 记号：应用内弹窗会原样显示正文，老版本 App 没有
+            # 清洗逻辑，正文里出现 ## / ** / 表格竖线 / 长链接就会很难看。
+            echo "本次更新"
             echo
             if [ -n "$prev" ]; then
               git log --no-merges --pretty='- %s' "$prev..HEAD" \
-                | sed -E 's/^- [a-z]+(\([^)]*\))?!?: /- /' \
+                | sed -E 's/^- [a-z]+(\([^)]*\))?!?: /· /' \
                 | grep -v '^- 打 tag\|^- 发版' || true
             else
               git log --no-merges --pretty='- %s' HEAD | head -30 \
-                | sed -E 's/^- [a-z]+(\([^)]*\))?!?: /- /' || true
+                | sed -E 's/^- [a-z]+(\([^)]*\))?!?: /· /' || true
             fi
             echo
-            echo "## 安装包"
+            echo "安装包（Windows 解压即用 / Linux 需 chmod +x / Android 为 arm64）"
             echo
-            echo "| 平台 | 文件 |"
-            echo "| --- | --- |"
-            echo "| Windows | FuruiReader-windows-x64.zip（解压后运行 FuruiReader.exe） |"
-            echo "| macOS | FuruiReader-macos-x86_64.zip |"
-            echo "| Linux | FuruiReader-linux-x86_64.AppImage（chmod +x 后运行） |"
-            echo "| Android | FuruiReader-android-arm64-v8a.apk |"
-            echo
-            if [ -n "$prev" ]; then
-              echo "完整比对：https://github.com/${{ github.repository }}/compare/${prev}...${GITHUB_REF_NAME}"
-            fi
+            echo "· FuruiReader-windows-x64.zip"
+            echo "· FuruiReader-macos-x86_64.zip"
+            echo "· FuruiReader-linux-x86_64.AppImage"
+            echo "· FuruiReader-android-arm64-v8a.apk"
           } > release-notes.md
           echo "---- release-notes.md ----"
           cat release-notes.md

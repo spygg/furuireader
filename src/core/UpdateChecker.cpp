@@ -135,6 +135,11 @@ QString cleanReleaseNotes(const QString &raw)
     static const QRegularExpression linkRe(QStringLiteral("\\[([^\\]]*)\\]\\(([^)]*)\\)"));
     static const QRegularExpression headingRe(QStringLiteral("^#{1,6}\\s*"));
     static const QRegularExpression emphasisRe(QStringLiteral("[*_`]{1,3}"));
+    // 裸 URL（含 GitHub 的 compare 链接）：弹窗里没地方放，一律去掉
+    static const QRegularExpression urlRe(QStringLiteral("<?https?://[^\\s)>\\]]+>?"));
+    // 「完整比对：https://…」「Full Changelog: https://…」这类只有标签+链接的行
+    static const QRegularExpression labelUrlRe(
+        QStringLiteral("^[^:：]{0,16}[:：]\\s*<?https?://"));
 
     QString text = raw;
     text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
@@ -154,7 +159,14 @@ QString cleanReleaseNotes(const QString &raw)
             continue;
         if (lower == QStringLiteral("what's changed") || lower == QStringLiteral("## what's changed"))
             continue;
+        // Markdown 表格在手机弹窗里就是一堆竖线，整体丢掉（表头/分隔行/数据行都是以 | 开头）
+        if (line.startsWith(QLatin1Char('|')))
+            continue;
+        // 「完整比对：https://…」这类只挂着链接的行，去掉 URL 就什么都不剩，整行丢掉
+        if (labelUrlRe.match(line).hasMatch())
+            continue;
         line.replace(linkRe, QStringLiteral("\\1"));
+        line.remove(urlRe);
         line.remove(headingRe);
         line.remove(emphasisRe);
         line = line.trimmed();
