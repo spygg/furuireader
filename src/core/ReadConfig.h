@@ -162,11 +162,11 @@ private:
     QString presetBg(int index) const;
     void syncVolumeKeyToJava();   // Android: 同步音量键开关到 FuruiActivity
 
-    int m_textSize = 22;
+    int m_textSize = 24;   // legado 微信读书预设：24 号
     int m_titleSize = 0;
     int m_textBold = 0;
-    double m_letterSpacing = 0.0;
-    int m_lineSpacingExtra = 12;
+    double m_letterSpacing = 0.0;  // legado 微信读书预设：字距 0
+    int m_lineSpacingExtra = 10;   // legado 微信读书预设：行距 10
     int m_paragraphSpacing = 6;
     int m_paragraphIndent = 2;
     QString m_fontPath;
@@ -178,11 +178,11 @@ private:
     QString m_themeName = QStringLiteral("微信读书");
     bool m_nightMode = false;
     QString m_pageAnim = QStringLiteral("cover");
-    int m_paddingH = 24;
-    int m_paddingB = 16;
-    int m_paddingT = 0;
-    bool m_showHeaderLine = false;
-    bool m_showFooterLine = false;
+    int m_paddingH = 22;   // legado 微信读书预设：左右 22dp
+    int m_paddingB = 4;    // legado 微信读书预设：下 4dp
+    int m_paddingT = 5;    // legado 微信读书预设：上 5dp
+    bool m_showHeaderLine = true;
+    bool m_showFooterLine = true;
     bool m_showFooterTime = true;
     bool m_showFooterBattery = false;
     bool m_showFooterChapterName = true;

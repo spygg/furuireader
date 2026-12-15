@@ -59,6 +59,23 @@ inline const QVector<TEntry> &tSorted()
 }
 } // namespace detail
 
+inline quint32 t2sVariantFallback(quint32 code)
+{
+    switch (code) {
+    case 0x70BA: return 0x4E3A; // 為 -> 为
+    case 0x8AAC: return 0x8BF4; // 説 -> 说
+    case 0x807C: return 0x542C; // 聼 -> 听
+    case 0x9332: return 0x5F55; // 録 -> 录
+    case 0x9304: return 0x5F55; // 錄 -> 录
+    case 0x88FD: return 0x5236; // 製 -> 制
+    case 0x9ED2: return 0x9ED1; // 黒 -> 黑
+    case 0x5FB3: return 0x5FB7; // 徳 -> 德
+    case 0x8535: return 0x85CF; // 蔵 -> 藏
+    case 0x9854: return 0x989C; // 顔 -> 颜
+    default: return 0;
+    }
+}
+
 inline QString t2s(const QString &text)
 {
     const auto &table = detail::tSorted();
@@ -75,7 +92,12 @@ inline QString t2s(const QString &text)
             else
                 hi = mid - 1;
         }
-        out.append(found >= 0 ? QChar(table[found].s) : ch);
+        if (found >= 0) {
+            out.append(QChar(table[found].s));
+        } else {
+            const quint32 fb = t2sVariantFallback(code);
+            out.append(fb ? QChar(fb) : ch);
+        }
     }
     return out;
 }

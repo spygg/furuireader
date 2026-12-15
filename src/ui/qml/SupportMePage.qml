@@ -115,91 +115,98 @@ Page {
                 Layout.fillWidth: true
                 spacing: 14
 
+            // 卡片布局参照福瑞音乐：正方形二维码 + 品牌色条，两张完全等宽等高。
+            // 用裁好的方图（900x900，静区完整、实测可解码），mipmap 关闭避免码被糊掉。
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 300
+                implicitHeight: wechatImg.height + 78
+                Layout.alignment: Qt.AlignHCenter | Qt.AlignTop
+                radius: 10
+                color: "#FFFFFF"
+                border.color: uiPalette.border
+                Image {
+                    id: wechatImg
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 10
+                    height: width
+                    source: "qrc:/support/wechatpay_qr.jpg"
+                    fillMode: Image.PreserveAspectFit
+                    // 收款码带彩色 logo，插值过高会把码糊掉
+                    mipmap: false
+                    smooth: true
+                    asynchronous: true
+                }
                 Rectangle {
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: 280
-                    Layout.preferredHeight: 320
-                    Layout.alignment: Qt.AlignHCenter | Qt.AlignTop
-                    radius: 10
-                    color: uiPalette.surface
-                    border.color: uiPalette.border
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        spacing: 8
-                        Label {
-                            text: "微信支付"
-                            color: uiPalette.text
-                            font.pixelSize: 13
-                            font.bold: true
-                            Layout.alignment: Qt.AlignHCenter
-                        }
-                        Item {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            Image {
-                                anchors.fill: parent
-                                source: "qrc:/support/wechatpay.jpg"
-                                fillMode: Image.PreserveAspectFit
-                                mipmap: true
-                                asynchronous: true
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: page.zoom("qrc:/support/wechatpay.jpg", 1317 / 1791)
-                            }
-                        }
-                        Label {
-                            text: "点击放大"
-                            color: uiPalette.subText
-                            font.pixelSize: 11
-                            Layout.alignment: Qt.AlignHCenter
-                        }
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: wechatImg.bottom
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    anchors.topMargin: 8
+                    height: 34
+                    radius: 6
+                    color: "#07C160"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "微信支付 · 扫一扫"
+                        color: "#FFFFFF"
+                        font.pixelSize: 13
+                        font.bold: true
                     }
                 }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: page.zoom("qrc:/support/wechatpay_qr.jpg", 1.0)
+                }
+            }
 
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.maximumWidth: 300
+                implicitHeight: alipayImg.height + 78
+                Layout.alignment: Qt.AlignHCenter | Qt.AlignTop
+                radius: 10
+                color: "#FFFFFF"
+                border.color: uiPalette.border
+                Image {
+                    id: alipayImg
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 10
+                    height: width
+                    source: "qrc:/support/aipay_qr.jpg"
+                    fillMode: Image.PreserveAspectFit
+                    mipmap: false
+                    smooth: true
+                    asynchronous: true
+                }
                 Rectangle {
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: 280
-                    Layout.preferredHeight: 320
-                    Layout.alignment: Qt.AlignHCenter | Qt.AlignTop
-                    radius: 10
-                    color: uiPalette.surface
-                    border.color: uiPalette.border
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        spacing: 8
-                        Label {
-                            text: "支付宝"
-                            color: uiPalette.text
-                            font.pixelSize: 13
-                            font.bold: true
-                            Layout.alignment: Qt.AlignHCenter
-                        }
-                        Item {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            Image {
-                                anchors.fill: parent
-                                source: "qrc:/support/aipay.jpg"
-                                fillMode: Image.PreserveAspectFit
-                                mipmap: true
-                                asynchronous: true
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: page.zoom("qrc:/support/aipay.jpg", 1260 / 1890)
-                            }
-                        }
-                        Label {
-                            text: "点击放大"
-                            color: uiPalette.subText
-                            font.pixelSize: 11
-                            Layout.alignment: Qt.AlignHCenter
-                        }
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: alipayImg.bottom
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    anchors.topMargin: 8
+                    height: 34
+                    radius: 6
+                    color: "#1677FF"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "打开支付宝 · 扫一扫"
+                        color: "#FFFFFF"
+                        font.pixelSize: 13
+                        font.bold: true
                     }
                 }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: page.zoom("qrc:/support/aipay_qr.jpg", 1.0)
+                }
+            }
             }
 
             Label {

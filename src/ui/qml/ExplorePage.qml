@@ -2,7 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 
-// 发现页（对应 legado ExploreFragment）：按书源分组展示发现分类，点击分类浏览书籍。
+// 发现页：只展示识典古籍推荐书单，支持直接搜索识典古籍并加入书架。
 Page {
     id: page
     property var nav: null
@@ -12,11 +12,30 @@ Page {
 
     readonly property color barText: platform.isMobile ? "#FFFFFF" : uiPalette.text
     readonly property color barBg: platform.isMobile ? uiPalette.primary : uiPalette.surface
-    property string expandedUrl: ""
+    readonly property int shelfRevision: app.shelf ? app.shelf.count : 0
 
-    function categories(sourceUrl) {
-        return app.exploreCategories(sourceUrl)
+    function coverSource(url) {
+        if (!url)
+            return ""
+        if (url.indexOf("http://") === 0 || url.indexOf("https://") === 0
+                || url.indexOf("file:") === 0 || url.indexOf("qrc:") === 0)
+            return url
+        return platform.toFileUrl(url)
     }
+
+    function onShelf(url) {
+        var rev = shelfRevision
+        return rev >= 0 && app.isBookOnShelf(url)
+    }
+
+    function doSearch() {
+        var key = keywordField.text.trim()
+        if (key.length === 0)
+            return
+        nav.openShidianSearch(key)
+    }
+
+    Component.onCompleted: app.loadShidianRecommend()
 
     Rectangle {
         id: bar
@@ -35,50 +54,23 @@ Page {
             anchors.margins: 7
             spacing: 8
 
-            Rectangle {
+            Label {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 38
-                radius: 19
-                color: platform.isMobile ? "#FFFFFF" : uiPalette.surface2
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 8
-                    GlyphIcon { name: "search"; size: 18; color: uiPalette.subText }
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        TextInput {
-                            id: filterField
-                            anchors.fill: parent
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: uiPalette.text
-                            font.pixelSize: 14
-                            selectByMouse: true
-                            clip: true
-                        }
-                        Text {
-                            anchors.fill: parent
-                            verticalAlignment: Text.AlignVCenter
-                            text: "筛选书源名称 / 分组"
-                            color: uiPalette.subText
-                            font.pixelSize: 14
-                            elide: Text.ElideRight
-                            visible: filterField.displayText.length === 0
-                        }
-                    }
-                }
+                text: "发现"
+                color: barText
+                font.pixelSize: 17
+                font.bold: true
+                elide: Text.ElideRight
             }
 
             Rectangle {
                 radius: 11
                 height: 22
-                implicitWidth: 58
+                implicitWidth: 68
                 color: platform.isMobile ? Qt.rgba(1, 1, 1, 0.18) : uiPalette.primaryLight
                 Text {
                     anchors.centerIn: parent
-                    text: app.exploreSources.length + " 源"
+                    text: "识典古籍"
                     color: platform.isMobile ? "#FFFFFF" : uiPalette.primary
                     font.pixelSize: 12
                 }
@@ -86,169 +78,267 @@ Page {
         }
     }
 
-    ListView {
-        id: sourceList
+    Rectangle {
+        id: searchBar
         anchors.top: bar.bottom
+        anchors.topMargin: 10
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.topMargin: 16
         anchors.leftMargin: 10
         anchors.rightMargin: 10
-        anchors.bottomMargin: 10
-        clip: true
-        spacing: 8
-        model: app.exploreSources
-        delegate: Rectangle {
-            id: sourceCard
-            readonly property string sourceName: modelData.name || ""
-            readonly property string sourceUrl: modelData.url || ""
-            readonly property string sourceGroup: modelData.group || ""
-            readonly property bool matched: filterField.text.length === 0
-                                             || sourceName.toLowerCase().indexOf(filterField.text.toLowerCase()) >= 0
-                                             || sourceGroup.toLowerCase().indexOf(filterField.text.toLowerCase()) >= 0
-            readonly property bool expanded: page.expandedUrl === sourceUrl
+        height: 40
+        radius: 20
+        color: uiPalette.surface
+        border.color: uiPalette.border
+        border.width: 1
 
-            width: ListView.view.width - 4
-            height: matched ? content.implicitHeight + 20 : 0
-            visible: matched
-            radius: 8
-            color: uiPalette.surface
-            border.color: uiPalette.border
-            border.width: 1
-            clip: true
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 4
+            spacing: 8
 
-            ColumnLayout {
-                id: content
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 10
-                spacing: 8
+            GlyphIcon { name: "search"; size: 18; color: uiPalette.subText }
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-
-                    Rectangle {
-                        Layout.preferredWidth: 36
-                        Layout.preferredHeight: 36
-                        radius: 8
-                        color: uiPalette.primaryLight
-                        Text {
-                            anchors.centerIn: parent
-                            text: sourceCard.sourceName.length > 0 ? sourceCard.sourceName.charAt(0) : "源"
-                            color: uiPalette.primary
-                            font.pixelSize: 17
-                            font.bold: true
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        Label {
-                            text: sourceCard.sourceName
-                            color: uiPalette.text
-                            font.pixelSize: 14
-                            font.bold: true
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                        Label {
-                            text: sourceCard.sourceGroup || "未分组"
-                            color: uiPalette.subText
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                    }
-
-                    GlyphIcon {
-                        name: "chevron"
-                        size: 18
-                        color: uiPalette.borderStrong
-                        rotation: sourceCard.expanded ? 90 : 0
-                        Behavior on rotation { NumberAnimation { duration: 120 } }
-                    }
+            TextInput {
+                id: keywordField
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                verticalAlignment: TextInput.AlignVCenter
+                color: uiPalette.text
+                font.pixelSize: 14
+                selectByMouse: true
+                clip: true
+                Text {
+                    anchors.fill: parent
+                    verticalAlignment: Text.AlignVCenter
+                    visible: keywordField.text.length === 0 && !keywordField.activeFocus
+                    text: "搜索识典古籍书名 / 作者"
+                    color: uiPalette.subText
+                    font.pixelSize: 14
                 }
-
-                Flow {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: visible ? implicitHeight : 0
-                    visible: sourceCard.expanded
-                    spacing: 8
-
-                    Repeater {
-                        model: sourceCard.expanded ? page.categories(sourceCard.sourceUrl) : []
-
-                        delegate: Rectangle {
-                            readonly property bool header: !modelData.url || modelData.url.length === 0
-                            width: {
-                                if (modelData.span && modelData.span > 0)
-                                    return Math.max(60, (parent ? parent.width : 0) * modelData.span - 8)
-                                return chipText.implicitWidth + 24
-                            }
-                            height: 30
-                            radius: 15
-                            color: header ? uiPalette.surface2
-                                         : (chipMouse.containsMouse ? uiPalette.primaryLight : uiPalette.surface2)
-                            border.color: header ? "transparent" : uiPalette.border
-
-                            Text {
-                                id: chipText
-                                anchors.centerIn: parent
-                                width: parent.width - 20
-                                text: modelData.title || ""
-                                color: header ? uiPalette.subText : uiPalette.primary
-                                font.pixelSize: 12
-                                horizontalAlignment: Text.AlignHCenter
-                                elide: Text.ElideRight
-                            }
-
-                            MouseArea {
-                                id: chipMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                enabled: !parent.header
-                                onClicked: nav.openExploreBooks(sourceCard.sourceName,
-                                                                sourceCard.sourceUrl,
-                                                                modelData.title, modelData.url)
-                            }
-                        }
-                    }
-                }
+                onAccepted: page.doSearch()
             }
 
-            // 点击卡片空白处展开 / 收起；放在底层避免抢占分类标签的点击。
-            MouseArea {
-                anchors.fill: parent
-                z: -1
-                onClicked: page.expandedUrl = sourceCard.expanded ? "" : sourceCard.sourceUrl
+            Rectangle {
+                Layout.preferredWidth: 56
+                Layout.preferredHeight: 30
+                Layout.alignment: Qt.AlignVCenter
+                radius: 15
+                color: uiPalette.primary
+                Text {
+                    anchors.centerIn: parent
+                    text: "搜索"
+                    color: "#FFFFFF"
+                    font.pixelSize: 13
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: page.doSearch()
+                }
             }
         }
     }
 
-    Item {
-        anchors.centerIn: parent
-        visible: app.exploreSources.length === 0
-        width: 320; height: 180
-        GlyphIcon {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: parent.top
-            name: "compass"; size: 56; color: uiPalette.borderStrong
-        }
-        Text {
-            anchors.top: parent.top; anchors.topMargin: 72
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: "暂无发现书源"
-            color: uiPalette.text; font.pixelSize: 16; font.bold: true
-        }
-        Text {
-            anchors.top: parent.top; anchors.topMargin: 102
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: "导入带 exploreUrl 的书源后，即可在这里按分类找书"
-            color: uiPalette.subText; font.pixelSize: 12
+    Flickable {
+        id: scroller
+        anchors.top: searchBar.bottom
+        anchors.topMargin: 8
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        anchors.bottomMargin: 10
+        clip: true
+        contentWidth: width
+        contentHeight: contentColumn.implicitHeight + 12
+
+        ColumnLayout {
+            id: contentColumn
+            width: scroller.width
+            spacing: 14
+
+            Repeater {
+                model: app.shidianRecommend
+
+                delegate: ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Rectangle {
+                            width: 3
+                            height: 15
+                            radius: 1.5
+                            color: uiPalette.primary
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.theme || "推荐"
+                            color: uiPalette.text
+                            font.pixelSize: 15
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    ListView {
+                        id: bookRow
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 220
+                        orientation: ListView.Horizontal
+                        spacing: 8
+                        clip: true
+                        model: modelData.books || []
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        delegate: Rectangle {
+                            id: bookCard
+                            width: 104
+                            height: bookRow.height
+                            color: "transparent"
+
+                            property bool coverFailed: false
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                spacing: 4
+
+                                Rectangle {
+                                    Layout.preferredWidth: 104
+                                    Layout.preferredHeight: 140
+                                    radius: 6
+                                    clip: true
+                                    color: uiPalette.surface2
+                                    border.color: uiPalette.border
+                                    border.width: 1
+                                    gradient: Gradient {
+                                        GradientStop { position: 0.0; color: uiPalette.heroStart }
+                                        GradientStop { position: 1.0; color: uiPalette.heroEnd }
+                                    }
+
+                                    Image {
+                                        anchors.fill: parent
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        cache: true
+                                        source: (modelData.coverUrl && !bookCard.coverFailed)
+                                                ? page.coverSource(modelData.coverUrl) : ""
+                                        onStatusChanged: {
+                                            if (status === Image.Error)
+                                                bookCard.coverFailed = true
+                                        }
+                                    }
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: !modelData.coverUrl || bookCard.coverFailed
+                                        text: modelData.name ? modelData.name.charAt(0) : "书"
+                                        color: "#FFFFFF"
+                                        font.pixelSize: 38
+                                        font.bold: true
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: nav.openDetail(modelData)
+                                    }
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.name || ""
+                                    color: uiPalette.text
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: nav.openDetail(modelData)
+                                    }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.author || "佚名"
+                                    color: uiPalette.subText
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: nav.openDetail(modelData)
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 28
+                                    radius: 14
+                                    readonly property bool added: page.onShelf(modelData.url)
+                                    color: added ? uiPalette.surface2 : uiPalette.primary
+                                    border.color: added ? uiPalette.border : "transparent"
+                                    border.width: 1
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: parent.added ? "已在书架" : "＋ 加入书架"
+                                        color: parent.added ? uiPalette.subText : "#FFFFFF"
+                                        font.pixelSize: 11
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: !parent.added
+                                        onClicked: app.addBookToShelf(modelData.url, modelData.origin)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 64
+                visible: app.shidianLoading
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    running: visible
+                    width: 34
+                    height: 34
+                }
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 180
+                visible: !app.shidianLoading && app.shidianMessage.length > 0
+                         && app.shidianRecommend.length === 0
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width, 320)
+                    spacing: 10
+                    GlyphIcon {
+                        Layout.alignment: Qt.AlignHCenter
+                        name: "books"; size: 48; color: uiPalette.borderStrong
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: app.shidianMessage
+                        color: uiPalette.subText
+                        font.pixelSize: 13
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                    }
+                    Button {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "重试"
+                        onClicked: app.loadShidianRecommend(true)
+                    }
+                }
+            }
         }
     }
 }

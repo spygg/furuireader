@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QScreen>
 #include <QTimer>
 #include <QUrl>
 
@@ -248,6 +249,31 @@ void PlatformAdapter::setStatusBarColor(const QString &color)
 #endif
 }
 
+void PlatformAdapter::setNavigationBarColor(const QString &color)
+{
+#ifdef Q_OS_ANDROID
+    QColor c(color);
+    if (!c.isValid())
+        return;
+    const jint argb = jint(c.rgba());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([argb] {
+        QJniObject::callStaticMethod<void>(
+            "cn/furui/reader/FuruiActivity", "setReadingNavBar", "(I)V",
+            argb);
+    });
+#else
+    QtAndroid::runOnAndroidThread([argb] {
+        QAndroidJniObject::callStaticMethod<void>(
+            "cn/furui/reader/FuruiActivity", "setReadingNavBar", "(I)V",
+            argb);
+    });
+#endif
+#else
+    Q_UNUSED(color)
+#endif
+}
+
 void PlatformAdapter::setKeepLight(int mode)
 {
 #ifdef Q_OS_ANDROID
@@ -308,7 +334,20 @@ void PlatformAdapter::refreshInsets(QQuickWindow *window)
 #endif
     const qreal dpr = window->devicePixelRatio() > 0.0 ? window->devicePixelRatio() : 1.0;
     const qreal top = px > 0 ? px / dpr : 24.0;
-    const qreal bottom = navPx > 0 ? navPx / dpr : 0.0;
+    // 底部安全区要扣除窗口本身已经避开的部分：三键导航机型上系统会把窗口底边
+    // 停在导航栏上方（如 360x806 屏幕的窗口是 360x758），此时窗口内无需再留白；
+    // 只有窗口真正铺到导航栏下方（edge-to-edge）时才需要按 navPx 让出空间，
+    // 否则会像之前那样多出一条 48dp 白边。
+    qreal bottomPx = qMax(0, navPx);
+    if (const QScreen *scr = window->screen()) {
+        const QRect sg = scr->geometry();
+        const QRect wg = window->geometry();
+        const qreal screenBottomPx = (sg.y() + sg.height()) * dpr;
+        const qreal winBottomPx = (wg.y() + wg.height()) * dpr;
+        const qreal uncoveredPx = qMax<qreal>(0.0, screenBottomPx - winBottomPx);
+        bottomPx = qMax<qreal>(0.0, static_cast<qreal>(navPx) - uncoveredPx);
+    }
+    const qreal bottom = bottomPx / dpr;
     if (!qFuzzyCompare(top + 1.0, m_osSafeTop + 1.0)
         || !qFuzzyCompare(bottom + 1.0, m_osSafeBottom + 1.0)) {
         m_osSafeTop = top;

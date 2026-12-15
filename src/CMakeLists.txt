@@ -58,6 +58,7 @@ set(CORE_FILES
     core/Types.h core/Types.cpp
     core/JsonStore.h core/JsonStore.cpp
     core/HttpClient.h core/HttpClient.cpp
+    core/ShidianClient.h core/ShidianClient.cpp
     core/RuleEngine.h core/RuleEngine.cpp
     core/BookSourceManager.h core/BookSourceManager.cpp
     core/ReplaceRule.h core/ReplaceRule.cpp

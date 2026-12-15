@@ -3,7 +3,13 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import QtQuick.Dialogs
 
-// 书架（对应 legado BookshelfFragment）：网格 / 列表两种布局，支持排序、置顶、更新与长按菜单。
+// 书架 —— 对照 legado BookshelfFragment1 / item_bookshelf_list / item_bookshelf_grid：
+//   · 顶栏：标题「书架」+ 搜索图标 + 更多菜单（legado menu/main_bookshelf）
+//   · 顶栏下方：可横滑的分组 Tab 行（全部 / 各分组），选中项 accent 下划线
+//   · 列表：扁平无卡片行 = 66x90 封面 + 书名 16 + 作者/更新时间 + 已读章节 + 最新章节，
+//     右上角未读角标（未读章数 = 总章数 - 当前章 - 1）
+//   · 网格：2:3 封面 + 书名（最多两行、居中），无卡片边框
+//   · 长按书本弹菜单；排序 / 布局 / 分组 / 导入 / 批量管理收进「更多」溢出菜单
 Page {
     id: page
     property var nav: null
@@ -13,12 +19,13 @@ Page {
 
     readonly property color barText: platform.isMobile ? "#FFFFFF" : uiPalette.text
     readonly property color barBg: platform.isMobile ? uiPalette.primary : uiPalette.surface
+    readonly property color barSubText: platform.isMobile ? Qt.rgba(1, 1, 1, 0.72) : uiPalette.subText
     readonly property bool compact: width < 520
     property string menuUrl: ""
     property string menuName: ""
     property int menuIndex: -1
 
-    // 批量管理（对应 legado 书架多选）
+    // 批量管理（对应 legado 书架多选 / BookshelfManageActivity）
     property bool selecting: false
     property var selectedUrls: ({})
     function selectedCount() { return Object.keys(selectedUrls).length }
@@ -41,12 +48,37 @@ Page {
         selecting = false
         selectedUrls = ({})
     }
-
     function openBookMenu(bookUrl, bookName, row) {
         menuUrl = bookUrl
         menuName = bookName
         menuIndex = row
         bookMenu.popup()
+    }
+
+    // legado Book.getUnreadChapterNum()：总章数 - 已读章索引 - 1
+    function unreadCount(idx) {
+        if (idx < 0 || idx >= app.shelf.count)
+            return 0
+        var m = app.shelf.get(idx)
+        if (!m)
+            return 0
+        return Math.max(0, (m.chapterCount || 0) - (m.chapterIndex || 0) - 1)
+    }
+
+    // legado toTimeAgo 的简化版：最近更新时间（毫秒时间戳）
+    function timeAgo(ms) {
+        if (!ms || ms <= 0)
+            return ""
+        var diff = Math.max(0, Date.now() - ms)
+        var min = Math.floor(diff / 60000)
+        if (min < 1) return "刚刚"
+        if (min < 60) return min + "分钟前"
+        var hr = Math.floor(min / 60)
+        if (hr < 24) return hr + "小时前"
+        var day = Math.floor(hr / 24)
+        if (day < 30) return day + "天前"
+        var d = new Date(ms)
+        return (d.getMonth() + 1) + "-" + ("0" + d.getDate()).slice(-2)
     }
 
     // 本地 TXT 导入：手动输入路径与原生文件选择共用同一条导入路径。
@@ -59,145 +91,177 @@ Page {
         importPanel.visible = false
     }
 
+    // ---- 顶栏（标题 + 搜索 + 更多）与分组 Tab ----
     Rectangle {
-        id: bar
+        id: header
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        height: 52
+        height: page.selecting ? 52 : (tabsRow.visible ? 92 : 52)
         color: barBg
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 8
-            anchors.rightMargin: 6
-            spacing: 2
 
-            Button {
-                visible: page.selecting
-                text: "全选"
-                flat: true
-                onClicked: page.selectAll()
-                contentItem: Text { text: "全选"; color: barText; font.pixelSize: 14 }
-                background: Rectangle { color: "transparent" }
-            }
-            Button {
-                visible: page.selecting
-                text: "全不选"
-                flat: true
-                onClicked: page.clearSelection()
-                contentItem: Text { text: "全不选"; color: barText; font.pixelSize: 14 }
-                background: Rectangle { color: "transparent" }
-            }
-            Text {
-                visible: page.selecting
-                text: "已选 " + page.selectedCount() + " 本"
-                color: barText
-                font.pixelSize: 13
-                Layout.leftMargin: 6
-            }
-            Item { visible: page.selecting; Layout.fillWidth: true }
-            Button {
-                visible: page.selecting
-                text: "完成"
-                flat: true
-                onClicked: page.exitSelect()
-                contentItem: Text { text: "完成"; color: barText; font.pixelSize: 14 }
-                background: Rectangle { color: "transparent" }
-            }
+        // 行 1：标题栏（52dp）
+        Item {
+            id: bar
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 52
 
-            Button {
-                id: importBtn
-                visible: !page.selecting
-                text: page.compact ? "" : "导入 TXT"
-                flat: true
-                onClicked: importPanel.visible = !importPanel.visible
-                contentItem: RowLayout {
-                    spacing: 6
-                    GlyphIcon { name: "import"; size: 18; color: barText }
-                    Text {
-                        visible: importBtn.text.length > 0
-                        text: importBtn.text; color: barText; font.pixelSize: 14
-                        verticalAlignment: Text.AlignVCenter
-                    }
+            RowLayout {
+                anchors.fill: parent
+                visible: page.selecting
+                anchors.leftMargin: 8
+                anchors.rightMargin: 6
+                spacing: 2
+                Button {
+                    text: "全选"
+                    flat: true
+                    onClicked: page.selectAll()
+                    contentItem: Text { text: "全选"; color: barText; font.pixelSize: 14 }
+                    background: Rectangle { color: "transparent" }
                 }
-                background: Rectangle { color: "transparent" }
-            }
-            Button {
-                id: searchBtn
-                visible: !page.selecting
-                text: page.compact ? "" : "搜索在线书"
-                flat: true
-                onClicked: nav.openSearch()
-                contentItem: RowLayout {
-                    spacing: 6
-                    GlyphIcon { name: "search"; size: 18; color: barText }
-                    Text {
-                        visible: searchBtn.text.length > 0
-                        text: searchBtn.text; color: barText; font.pixelSize: 14
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                Button {
+                    text: "全不选"
+                    flat: true
+                    onClicked: page.clearSelection()
+                    contentItem: Text { text: "全不选"; color: barText; font.pixelSize: 14 }
+                    background: Rectangle { color: "transparent" }
                 }
-                background: Rectangle { color: "transparent" }
-            }
-            Button {
-                id: sourceBtn
-                visible: !page.selecting
-                text: page.compact ? "" : "书源"
-                flat: true
-                onClicked: nav.openSources()
-                contentItem: RowLayout {
-                    spacing: 6
-                    GlyphIcon { name: "source"; size: 18; color: barText }
-                    Text {
-                        visible: sourceBtn.text.length > 0
-                        text: sourceBtn.text; color: barText; font.pixelSize: 14
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-                background: Rectangle { color: "transparent" }
-            }
-            Item { visible: !page.selecting; Layout.fillWidth: true }
-            Button {
-                visible: !page.selecting
-                flat: true
-                implicitWidth: 38
-                padding: 0
-                onClicked: app.shelfGrid = !app.shelfGrid
-                contentItem: GlyphIcon {
-                    name: app.shelfGrid ? "list" : "books"
-                    size: 19
+                Text {
+                    text: "已选 " + page.selectedCount() + " 本"
                     color: barText
+                    font.pixelSize: 13
+                    Layout.leftMargin: 6
                 }
-                background: Rectangle { color: "transparent" }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "完成"
+                    flat: true
+                    onClicked: page.exitSelect()
+                    contentItem: Text { text: "完成"; color: barText; font.pixelSize: 14 }
+                    background: Rectangle { color: "transparent" }
+                }
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                visible: !page.selecting
+                anchors.leftMargin: 16
+                anchors.rightMargin: 6
+                spacing: 0
+                Text {
+                    text: "书架"
+                    color: barText
+                    font.pixelSize: 19
+                    font.bold: true
+                }
+                Item { Layout.fillWidth: true }
+                Item {
+                    Layout.preferredWidth: 44
+                    Layout.fillHeight: true
+                    GlyphIcon { anchors.centerIn: parent; name: "search"; size: 20; color: barText }
+                    MouseArea { anchors.fill: parent; onClicked: nav.openSearch() }
+                }
+                Item {
+                    id: moreBtn
+                    Layout.preferredWidth: 44
+                    Layout.fillHeight: true
+                    GlyphIcon { anchors.centerIn: parent; name: "more"; size: 20; color: barText }
+                    MouseArea { anchors.fill: parent; onClicked: shelfMenu.popup(moreBtn, 0, moreBtn.height) }
+                }
+            }
+        }
+
+        // 行 2：分组 Tab（legado TabLayout MODE_SCROLLABLE）
+        Rectangle {
+            id: tabsRow
+            anchors.top: bar.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 40
+            visible: !page.selecting && app.shelf.count > 0
+            color: barBg
+
+            Flickable {
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                contentWidth: tabs.implicitWidth
+                contentHeight: height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.HorizontalFlick
+                Row {
+                    id: tabs
+                    height: parent.height
+                    spacing: 0
+                    Repeater {
+                        model: app.shelfGroupCounts
+                        Item {
+                            readonly property bool active: (app.shelfGroup || "") === (modelData.name || "")
+                            width: tabLabel.implicitWidth + 28
+                            height: tabs.height
+                            Text {
+                                id: tabLabel
+                                anchors.centerIn: parent
+                                text: modelData.label || "全部"
+                                color: parent.active ? barText : page.barSubText
+                                font.pixelSize: 14
+                                font.bold: parent.active
+                            }
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                width: tabLabel.implicitWidth + 12
+                                height: 2
+                                radius: 1
+                                color: uiPalette.accent
+                                visible: parent.active
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: app.shelfGroup = modelData.name || ""
+                            }
+                        }
+                    }
+                }
             }
             Rectangle {
-                visible: !page.selecting
-                radius: 11
-                height: 22
-                implicitWidth: groupText.implicitWidth + 18
-                color: platform.isMobile ? Qt.rgba(1, 1, 1, 0.18) : uiPalette.primaryLight
-                Text {
-                    id: groupText
-                    anchors.centerIn: parent
-                    text: (app.shelfGroup.length > 0 ? app.shelfGroup + " · " : "") + app.shelf.count + " 本"
-                    color: platform.isMobile ? "#FFFFFF" : uiPalette.primary
-                    font.pixelSize: 12
-                }
-                MouseArea { anchors.fill: parent; onClicked: groupMenu.popup() }
-            }
-            Item {
-                visible: !page.selecting
-                Layout.preferredWidth: 38
-                Layout.fillHeight: true
-                GlyphIcon { anchors.centerIn: parent; name: "more"; size: 20; color: barText }
-                MouseArea { anchors.fill: parent; onClicked: shelfMenu.popup() }
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: platform.isMobile ? Qt.rgba(1, 1, 1, 0.16) : uiPalette.border
             }
         }
     }
 
+    // 更多菜单（对应 legado menu/main_bookshelf：搜索单独放顶栏，其余收进溢出）
     Menu {
         id: shelfMenu
         MenuItem { text: "更新书架"; onTriggered: app.updateShelf() }
+        MenuItem {
+            text: importPanel.visible ? "收起导入面板" : "导入本地 / 网络书籍"
+            onTriggered: importPanel.visible = !importPanel.visible
+        }
+        MenuItem {
+            text: "管理书架（批量）"
+            onTriggered: {
+                page.clearSelection()
+                page.selecting = true
+            }
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: "新建分组…"
+            onTriggered: newGroupDialog.open()
+        }
+        MenuItem {
+            text: "删除当前分组"
+            visible: app.shelfGroup.length > 0
+            onTriggered: app.removeBookGroup(app.shelfGroup)
+        }
         MenuSeparator {}
         MenuItem {
             text: "按最近阅读排序"
@@ -223,34 +287,6 @@ Page {
         MenuItem {
             text: app.shelfGrid ? "切换为列表视图" : "切换为网格视图"
             onTriggered: app.shelfGrid = !app.shelfGrid
-        }
-        MenuSeparator {}
-        MenuItem {
-            text: "管理书架（批量）"
-            onTriggered: {
-                page.clearSelection()
-                page.selecting = true
-            }
-        }
-    }
-
-    Menu {
-        id: groupMenu
-        Repeater {
-            model: app.shelfGroupCounts
-            MenuItem {
-                text: (modelData.label || "全部") + "（" + modelData.count + "）"
-                checkable: true
-                checked: (app.shelfGroup || "") === (modelData.name || "")
-                onTriggered: app.shelfGroup = modelData.name || ""
-            }
-        }
-        MenuSeparator {}
-        MenuItem { text: "新建分组…"; onTriggered: newGroupDialog.open() }
-        MenuItem {
-            text: "删除当前分组"
-            visible: app.shelfGroup.length > 0
-            onTriggered: app.removeBookGroup(app.shelfGroup)
         }
     }
 
@@ -393,7 +429,7 @@ Page {
 
     Rectangle {
         id: importPanel
-        anchors.top: bar.bottom
+        anchors.top: header.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         height: 116
@@ -451,29 +487,33 @@ Page {
         }
     }
 
+    // 空书架（legado string: 书架还空着，先去搜索书籍或从发现里添加吧！）
     Item {
         anchors.centerIn: parent
         visible: app.shelf.count === 0 && !importPanel.visible
-        width: 260; height: 180
+        width: 300; height: 190
         GlyphIcon {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
-            name: "books"; size: 56; color: uiPalette.borderStrong
+            name: "books"; size: 60; color: uiPalette.borderStrong
         }
         Text {
-            anchors.top: parent.top; anchors.topMargin: 72
+            anchors.top: parent.top; anchors.topMargin: 78
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "书架还是空的"
+            text: "书架还空着"
             color: uiPalette.text
-            font.pixelSize: 16
+            font.pixelSize: 17
             font.bold: true
         }
         Text {
-            anchors.top: parent.top; anchors.topMargin: 102
+            anchors.top: parent.top; anchors.topMargin: 108
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "导入本地 TXT，或添加书源后在线搜索"
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: "先去搜索书籍，或从右上角菜单导入本地书籍吧！"
             color: uiPalette.subText
-            font.pixelSize: 12
+            font.pixelSize: 13
+            wrapMode: Text.Wrap
         }
     }
 
@@ -511,6 +551,291 @@ Page {
         }
     }
 
+    // 未读角标（legado BadgeView：右下角数字角标 / 无未读不显示）
+    component UnreadBadge: Rectangle {
+        property int count: 0
+        visible: count > 0
+        width: count > 99 ? 30 : 18
+        height: 18
+        radius: 9
+        color: uiPalette.accent
+        Text {
+            anchors.centerIn: parent
+            text: parent.count > 99 ? "99+" : String(parent.count)
+            color: "#FFFFFF"
+            font.pixelSize: 10
+            font.bold: true
+        }
+    }
+
+    // 选择态圆点勾选（批量管理）
+    component SelectDot: Rectangle {
+        id: dot
+        property string bookUrl: ""
+        visible: page.selecting
+        width: 22
+        height: 22
+        radius: 11
+        color: page.selectedUrls[bookUrl] ? uiPalette.accent : uiPalette.surface
+        border.color: page.selectedUrls[bookUrl] ? uiPalette.accent : uiPalette.borderStrong
+        GlyphIcon {
+            anchors.centerIn: parent
+            name: "check"
+            size: 14
+            color: "#FFFFFF"
+            visible: page.selectedUrls[dot.bookUrl] === true
+        }
+    }
+
+    // 网格视图（legado item_bookshelf_grid：无卡片，2:3 封面 + 2 行书名）
+    GridView {
+        id: grid
+        visible: app.shelfGrid
+        anchors.top: importPanel.visible ? importPanel.bottom : header.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: page.selecting ? batchBar.top : parent.bottom
+        clip: true
+        readonly property int columns: Math.max(3, Math.floor(width / 112))
+        cellWidth: width / columns
+        cellHeight: (cellWidth - 16) * 1.45 + 48
+        model: app.shelf
+        delegate: Item {
+            width: grid.cellWidth
+            height: grid.cellHeight
+
+            Rectangle {
+                id: gridCover
+                anchors.top: parent.top
+                anchors.topMargin: 8
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width - 16
+                height: width * 1.45
+                radius: 2
+                clip: true
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: uiPalette.heroStart }
+                    GradientStop { position: 1.0; color: uiPalette.heroEnd }
+                }
+                Image {
+                    id: gridCoverImage
+                    anchors.fill: parent
+                    visible: model.cover !== "" && model.cover !== undefined
+                    source: model.cover || ""
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    cache: true
+                    sourceSize.width: 240
+                    sourceSize.height: 348
+                    opacity: status === Image.Ready ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 120 } }
+                }
+                Text {
+                    anchors.centerIn: parent
+                    visible: gridCoverImage.status !== Image.Ready
+                    text: model.name ? model.name.charAt(0) : "书"
+                    color: "#FFFFFF"
+                    font.pixelSize: Math.max(24, gridCover.width * 0.40)
+                    font.bold: true
+                }
+            }
+
+            Text {
+                anchors.top: gridCover.bottom
+                anchors.topMargin: 6
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                text: model.name
+                color: uiPalette.text
+                font.pixelSize: 12
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                lineHeight: 1.15
+            }
+
+            UnreadBadge {
+                anchors.top: gridCover.top
+                anchors.right: gridCover.right
+                anchors.topMargin: -4
+                anchors.rightMargin: -4
+                count: page.unreadCount(index)
+            }
+
+            SelectDot {
+                anchors.top: gridCover.top
+                anchors.right: gridCover.right
+                anchors.topMargin: 4
+                anchors.rightMargin: 4
+                bookUrl: model.url
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                color: gridMouse.pressed ? uiPalette.cardHover : "transparent"
+            }
+            MouseArea {
+                id: gridMouse
+                anchors.fill: parent
+                onClicked: {
+                    if (page.selecting) {
+                        page.toggleSelect(model.url)
+                    } else {
+                        app.openShelfBook(index)
+                        nav.openReader()
+                    }
+                }
+                onPressAndHold: if (!page.selecting) page.openBookMenu(model.url, model.name, index)
+            }
+        }
+    }
+
+    // 列表视图（legado item_bookshelf_list：扁平行、66x90 封面、四行文字）
+    ListView {
+        id: bookList
+        visible: !app.shelfGrid
+        anchors.top: importPanel.visible ? importPanel.bottom : header.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: page.selecting ? batchBar.top : parent.bottom
+        clip: true
+        spacing: 0
+        model: app.shelf
+        delegate: Item {
+            width: bookList.width
+            height: 116
+
+            Rectangle {
+                anchors.fill: parent
+                color: listMouse.pressed ? uiPalette.cardHover : "transparent"
+            }
+
+            Rectangle {
+                id: listCover
+                anchors.left: parent.left
+                anchors.leftMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                width: 66
+                height: 90
+                radius: 2
+                clip: true
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: uiPalette.heroStart }
+                    GradientStop { position: 1.0; color: uiPalette.heroEnd }
+                }
+                Image {
+                    id: listCoverImage
+                    anchors.fill: parent
+                    visible: model.cover !== "" && model.cover !== undefined
+                    source: model.cover || ""
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    cache: true
+                    sourceSize.width: 132
+                    sourceSize.height: 180
+                    opacity: status === Image.Ready ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 120 } }
+                }
+                Text {
+                    anchors.centerIn: parent
+                    visible: listCoverImage.status !== Image.Ready
+                    text: model.name ? model.name.charAt(0) : "书"
+                    color: "#FFFFFF"
+                    font.pixelSize: 26
+                    font.bold: true
+                }
+            }
+
+            ColumnLayout {
+                anchors.left: listCover.right
+                anchors.leftMargin: 10
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                anchors.top: parent.top
+                anchors.topMargin: 12
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 10
+                spacing: 2
+
+                Text {
+                    Layout.fillWidth: true
+                    text: model.name
+                    color: uiPalette.text
+                    font.pixelSize: 16
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text {
+                        Layout.fillWidth: true
+                        text: model.author || "未知作者"
+                        color: uiPalette.subText
+                        font.pixelSize: 13
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                    }
+                    Text {
+                        text: page.timeAgo(model.latestChapterTime)
+                        color: uiPalette.subText
+                        font.pixelSize: 13
+                        visible: text.length > 0
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "读到  " + (model.durChapterTitle || (model.chapterCount > 0
+                          ? "第 " + (model.chapterIndex + 1) + " 章" : "尚未开始"))
+                    color: uiPalette.subText
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "最新  " + (model.latest || "暂无目录")
+                    color: uiPalette.subText
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                }
+            }
+
+            UnreadBadge {
+                anchors.top: parent.top
+                anchors.topMargin: 14
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                count: page.unreadCount(index)
+            }
+
+            SelectDot {
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                bookUrl: model.url
+            }
+
+            MouseArea {
+                id: listMouse
+                anchors.fill: parent
+                onClicked: {
+                    if (page.selecting) {
+                        page.toggleSelect(model.url)
+                    } else {
+                        app.openShelfBook(index)
+                        nav.openReader()
+                    }
+                }
+                onPressAndHold: if (!page.selecting) page.openBookMenu(model.url, model.name, index)
+            }
+        }
+    }
+
     Dialog {
         id: batchDelete
         anchors.centerIn: parent
@@ -524,284 +849,6 @@ Page {
         onAccepted: {
             app.removeBooks(Object.keys(page.selectedUrls))
             page.exitSelect()
-        }
-    }
-
-    // 网格视图
-    GridView {
-        id: grid
-        visible: app.shelfGrid
-        anchors.top: importPanel.visible ? importPanel.bottom : bar.bottom
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: page.selecting ? batchBar.top : parent.bottom
-        anchors.margins: 12
-        clip: true
-        readonly property int columns: Math.max(2, Math.floor(width / 128))
-        cellWidth: width / columns
-        cellHeight: cellWidth * 1.38
-        model: app.shelf
-        delegate: Item {
-            width: grid.cellWidth - 12
-            height: grid.cellHeight - 12
-
-            Rectangle {
-                anchors.fill: parent
-                radius: 8
-                color: uiPalette.surface
-                border.color: uiPalette.border
-                border.width: 1
-            }
-
-            // legado 书封：优先显示书源封面，缺图时回退为渐变色块 + 书名首字
-            Rectangle {
-                id: cover
-                anchors.top: parent.top
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.topMargin: 10
-                width: Math.min(parent.width * 0.56, 84)
-                height: width * 1.34
-                radius: 4
-                clip: true
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: uiPalette.heroStart }
-                    GradientStop { position: 1.0; color: uiPalette.heroEnd }
-                }
-                Image {
-                    id: coverImage
-                    anchors.fill: parent
-                    visible: model.cover !== "" && model.cover !== undefined
-                    source: model.cover || ""
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    cache: true
-                    sourceSize.width: 168
-                    sourceSize.height: 224
-                    // 网络封面加载失败 / 加载中时保持透明，露出下面的渐变+首字，
-                    // 不能再像以前那样盖住 fallback（空白封面）。
-                    opacity: status === Image.Ready ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: 120 } }
-                }
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    width: 4
-                    visible: coverImage.status !== Image.Ready
-                    color: Qt.rgba(0, 0, 0, 0.18)
-                }
-                Text {
-                    anchors.centerIn: parent
-                    visible: coverImage.status !== Image.Ready
-                    text: model.name ? model.name.charAt(0) : "书"
-                    color: "#FFFFFF"
-                    font.pixelSize: Math.max(22, cover.width * 0.42)
-                    font.bold: true
-                }
-            }
-
-            Label {
-                anchors.top: cover.bottom
-                anchors.topMargin: 9
-                anchors.left: parent.left
-                anchors.right: parent.right
-                text: model.name
-                color: uiPalette.text
-                font.pixelSize: 14
-                font.bold: true
-                elide: Text.ElideRight
-                horizontalAlignment: Text.AlignHCenter
-            }
-            Label {
-                anchors.top: cover.bottom
-                anchors.topMargin: 29
-                anchors.left: parent.left
-                anchors.right: parent.right
-                text: model.author || "未知作者"
-                color: uiPalette.subText
-                font.pixelSize: 11
-                elide: Text.ElideRight
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 10
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                height: 4
-                radius: 2
-                color: uiPalette.surface2
-                Rectangle {
-                    width: parent.width * (model.progress || 0) / 100
-                    height: parent.height
-                    radius: 2
-                    color: uiPalette.primary
-                }
-            }
-
-            Rectangle {
-                visible: page.selecting
-                anchors.top: parent.top
-                anchors.right: parent.right
-                anchors.topMargin: 6
-                anchors.rightMargin: 6
-                width: 22
-                height: 22
-                radius: 11
-                color: page.selectedUrls[model.url] ? uiPalette.primary : uiPalette.surface
-                border.color: page.selectedUrls[model.url] ? uiPalette.primary : uiPalette.borderStrong
-                GlyphIcon {
-                    anchors.centerIn: parent
-                    name: "check"
-                    size: 14
-                    color: "#FFFFFF"
-                    visible: page.selectedUrls[model.url] === true
-                }
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                onClicked: {
-                    if (page.selecting) {
-                        page.toggleSelect(model.url)
-                    } else {
-                        app.openShelfBook(index)
-                        nav.openReader()
-                    }
-                }
-                onPressAndHold: if (!page.selecting) page.openBookMenu(model.url, model.name, index)
-            }
-        }
-    }
-
-    // 列表视图
-    ListView {
-        id: bookList
-        visible: !app.shelfGrid
-        anchors.top: importPanel.visible ? importPanel.bottom : bar.bottom
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: page.selecting ? batchBar.top : parent.bottom
-        anchors.margins: 12
-        clip: true
-        spacing: 8
-        model: app.shelf
-        delegate: Rectangle {
-            width: bookList.width - 4
-            height: 86
-            radius: 8
-            color: uiPalette.surface
-            border.color: uiPalette.border
-            border.width: 1
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.margins: 10
-                spacing: 12
-
-                Rectangle {
-                    Layout.preferredWidth: 42
-                    Layout.preferredHeight: 56
-                    radius: 4
-                    clip: true
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: uiPalette.heroStart }
-                        GradientStop { position: 1.0; color: uiPalette.heroEnd }
-                    }
-                    Image {
-                        id: listCoverImage
-                        anchors.fill: parent
-                        visible: model.cover !== "" && model.cover !== undefined
-                        source: model.cover || ""
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        cache: true
-                        sourceSize.width: 84
-                        sourceSize.height: 112
-                        opacity: status === Image.Ready ? 1 : 0
-                        Behavior on opacity { NumberAnimation { duration: 120 } }
-                    }
-                    Text {
-                        anchors.centerIn: parent
-                        visible: listCoverImage.status !== Image.Ready
-                        text: model.name ? model.name.charAt(0) : "书"
-                        color: "#FFFFFF"
-                        font.pixelSize: 20
-                        font.bold: true
-                    }
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 3
-                    Label {
-                        text: model.name
-                        color: uiPalette.text
-                        font.pixelSize: 15
-                        font.bold: true
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-                    Label {
-                        text: (model.author || "未知作者")
-                              + (model.chapterCount > 0 ? "  ·  已读 " + (model.chapterIndex + 1) + "/" + model.chapterCount + " 章" : "")
-                        color: uiPalette.subText
-                        font.pixelSize: 11
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 4
-                        radius: 2
-                        color: uiPalette.surface2
-                        Rectangle {
-                            width: parent.width * (model.progress || 0) / 100
-                            height: parent.height
-                            radius: 2
-                            color: uiPalette.primary
-                        }
-                    }
-                }
-
-                Rectangle {
-                    visible: page.selecting
-                    Layout.preferredWidth: 22
-                    Layout.preferredHeight: 22
-                    radius: 11
-                    color: page.selectedUrls[model.url] ? uiPalette.primary : uiPalette.surface
-                    border.color: page.selectedUrls[model.url] ? uiPalette.primary : uiPalette.borderStrong
-                    GlyphIcon {
-                        anchors.centerIn: parent
-                        name: "check"
-                        size: 14
-                        color: "#FFFFFF"
-                        visible: page.selectedUrls[model.url] === true
-                    }
-                }
-                GlyphIcon {
-                    visible: !page.selecting
-                    name: "chevron"
-                    size: 18
-                    color: uiPalette.borderStrong
-                }
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                onClicked: {
-                    if (page.selecting) {
-                        page.toggleSelect(model.url)
-                    } else {
-                        app.openShelfBook(index)
-                        nav.openReader()
-                    }
-                }
-                onPressAndHold: if (!page.selecting) page.openBookMenu(model.url, model.name, index)
-            }
         }
     }
 }

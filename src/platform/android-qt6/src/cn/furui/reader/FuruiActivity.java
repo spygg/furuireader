@@ -32,6 +32,9 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
     // 阅读状态栏颜色：跟随阅读背景/顶部菜单；离开阅读页时由 Qt 侧恢复应用底色。
     private static int sStatusBarColor = 0xFFFAFAFA;
     private static boolean sDarkStatusIcons = true;
+    // 底部系统导航栏底色（跟随 legado bottomBackground / 阅读页背景），0 表示不改。
+    private static int sNavBarColor = 0;
+    private static boolean sDarkNavIcons = true;
     // 当前 Activity 引用，供 Qt 侧静态方法使用（content URI 复制等）
     public static Activity sActivity;
     // 最近一次 WebView 登录的 URL（登录页 finish 前记录，供 Cookie 导出定位域名）。
@@ -227,6 +230,23 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
         });
     }
 
+    // Qt 侧在切换主题 / 进入阅读页时传入底部 NavigationBar 底色。
+    public static void setReadingNavBar(final int color)
+    {
+        sNavBarColor = color;
+        sDarkNavIcons = isLightColor(color);
+        final Activity activity = sActivity;
+        if (activity == null)
+            return;
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (activity instanceof FuruiActivity)
+                    ((FuruiActivity) activity).applyStatusBar();
+            }
+        });
+    }
+
     private static boolean isLightColor(int color)
     {
         // sRGB 相对亮度：浅色背景用深色状态栏图标，夜间/深色背景用浅色图标。
@@ -334,20 +354,36 @@ public class FuruiActivity extends org.qtproject.qt.android.bindings.QtActivity
                 // 全面屏手势机型上挖孔条又会变成系统底色。
                 window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
                 window.setStatusBarColor(Color.TRANSPARENT);
+                if (sNavBarColor != 0) {
+                    window.setNavigationBarColor(sNavBarColor);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                        window.setNavigationBarContrastEnforced(false);
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowInsetsController controller = window.getInsetsController();
                 if (controller != null) {
-                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
-                    controller.setSystemBarsAppearance(sDarkStatusIcons ? mask : 0, mask);
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    int appearance = (sDarkStatusIcons ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0)
+                            | (sDarkNavIcons ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0);
+                    controller.setSystemBarsAppearance(appearance, mask);
                 }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                int flags = decor.getSystemUiVisibility();
-                if (sDarkStatusIcons)
-                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                else
-                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                decor.setSystemUiVisibility(flags);
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    int flags = decor.getSystemUiVisibility();
+                    if (sDarkStatusIcons)
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    else
+                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        if (sDarkNavIcons)
+                            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                        else
+                            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                    decor.setSystemUiVisibility(flags);
+                }
             }
         } catch (Throwable t) {
             // 个别 ROM 不支持时保持普通窗口，不影响阅读

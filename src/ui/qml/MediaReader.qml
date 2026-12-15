@@ -68,25 +68,13 @@ Item {
                 onClicked: if (media.nav) media.nav.back()
             }
         }
-        Column {
+        Text {
             anchors.centerIn: parent
-            spacing: 1
-            Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: app.currentBookName
-                font.pixelSize: 15
-                color: media.rc.textColor
-                elide: Text.ElideRight
-                width: Math.min(implicitWidth, media.width - 160)
-            }
-            Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: app.currentChapterTitle
-                font.pixelSize: 11
-                color: media.menuSubColor
-                elide: Text.ElideRight
-                width: Math.min(implicitWidth, media.width - 160)
-            }
+            text: app.currentBookName
+            font.pixelSize: 15
+            color: media.rc.textColor
+            elide: Text.ElideRight
+            width: Math.min(implicitWidth, media.width - 160)
         }
         Text {
             anchors.right: parent.right

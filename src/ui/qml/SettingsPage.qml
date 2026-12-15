@@ -127,6 +127,24 @@ Page {
                             Layout.fillWidth: true
                             model: app.themes
                             currentIndex: Math.max(0, app.themes.indexOf(app.theme))
+                            displayText: {
+                                const i = app.themes.indexOf(app.theme)
+                                return i >= 0 && i < app.themeLabels.length ? app.themeLabels[i] : app.theme
+                            }
+                            delegate: ItemDelegate {
+                                width: parent.width
+                                text: index < app.themeLabels.length ? app.themeLabels[index] : modelData
+                                highlighted: index === app.themes.indexOf(app.theme)
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: uiPalette.text
+                                    font.pixelSize: 14
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    color: parent.highlighted ? uiPalette.cardHover : "transparent"
+                                }
+                            }
                             onActivated: app.theme = app.themes[index]
                         }
                     }

@@ -9,6 +9,11 @@ Page {
     readonly property string pageName: "detail"
     title: book.name || "书籍详情"
     property var book: ({})
+    readonly property int shelfRevision: app.shelf ? app.shelf.count : 0
+    function onShelf() {
+        var rev = shelfRevision
+        return rev >= 0 && (book.inShelf === true || (book.url && app.isBookOnShelf(book.url)))
+    }
     background: Rectangle { color: uiPalette.bg }
 
     readonly property color barText: platform.isMobile ? "#FFFFFF" : uiPalette.text
@@ -54,7 +59,7 @@ Page {
                 font.bold: true
             }
             Item {
-                visible: page.book.inShelf === true
+                visible: page.onShelf()
                 Layout.preferredWidth: 40
                 Layout.fillHeight: true
                 GlyphIcon { anchors.centerIn: parent; name: "edit"; size: 19; color: page.barText }
@@ -157,8 +162,8 @@ Page {
                         RowLayout {
                             Layout.fillWidth: true
                             Button {
-                                text: book.inShelf ? "已在书架" : "加入书架"
-                                enabled: !book.inShelf
+                                text: page.onShelf() ? "已在书架" : "加入书架"
+                                enabled: !page.onShelf()
                                 onClicked: {
                                     app.addBookToShelf(book.url, book.origin)
                                     book = Object.assign({}, book, { inShelf: true })

@@ -18,7 +18,7 @@ ApplicationWindow {
     // 出现一条灰边；桌面端仍是页面底色。
     color: shell.readerMode
            ? app.readConfig.bgColor
-           : (platform.isMobile ? uiPalette.surface : uiPalette.bg)
+           : (platform.isMobile ? uiPalette.bottom : uiPalette.bg)
 
     // 桌面端去系统边框；Android 保留系统窗口与状态栏。
     flags: platform.framelessSupported ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
@@ -27,6 +27,12 @@ ApplicationWindow {
     // 阅读页全面屏：隐藏自带标题栏 / 侧栏；Android 由 PlatformAdapter 隐藏系统栏。
     readonly property bool readerMode: stack.currentItem && stack.currentItem.pageName === "reader"
     readonly property bool readerFullScreen: readerMode && app.readConfig.fullScreen
+
+    // 底部 Tab 是否出现（一级页面），Toast 据此再抬高一个 Tab 高度。
+    readonly property var tabPages: ["shelf", "explore", "rss", "source",
+                                     "replaceRules", "settings"]
+    readonly property bool bottomTabVisible: (platform.isMobile || shell.width < 800)
+                                             && tabPages.indexOf(stack.currentItem ? stack.currentItem.pageName : "") >= 0
 
     // 桌面原生全屏（F11 / 阅读页 ⛶ 按钮）；Android 窗口本身已全屏。
     property int _prevVisibility: -1
@@ -64,11 +70,11 @@ ApplicationWindow {
     function openExplore() { stack.push(exploreComp) }
     function openExploreBooks(sourceName, sourceUrl, categoryTitle, categoryUrl) {
         stack.push(exploreBooksComp, {
-            sourceName: sourceName || "",
-            sourceUrl: sourceUrl || "",
-            categoryTitle: categoryTitle || "",
-            categoryUrl: categoryUrl || ""
+            searchKeyword: categoryTitle ? String(categoryTitle) : ""
         })
+    }
+    function openShidianSearch(keyword) {
+        stack.push(exploreBooksComp, { searchKeyword: keyword || "" })
     }
     function openSources() { stack.push(sourceComp) }
     function openRss() { stack.push(rssComp) }
@@ -207,7 +213,7 @@ ApplicationWindow {
             visible: platform.framelessSupported && !shell.readerFullScreen
             Layout.fillWidth: true
             viewStack: stack
-            onThemeToggleRequested: app.theme = (app.theme === "dark" ? "paper" : "dark")
+            onThemeToggleRequested: app.theme = (uiPalette.dark ? "default" : "black")
         }
 
         RowLayout {
@@ -217,7 +223,11 @@ ApplicationWindow {
 
             // 宽屏：legado 风格侧栏；窄屏：底部四宫格 Tab。
             Rectangle {
-                visible: shell.width >= 800 && !shell.readerFullScreen
+                // 移动端恒用底部 Tab： ApplicationWindow 初始 width=1120，
+                // 系统 resize 到屏幕宽的时机不定；用 width>=800 判定会在冷启动
+                // 偶发显示桌面侧栏（用户看到的"布局错乱"）。platform.isMobile
+                // 由编译平台决定，Android 恒为 true，不与窗口尺寸互相影响。
+                visible: !platform.isMobile && shell.width >= 800 && !shell.readerFullScreen
                 Layout.preferredWidth: 158
                 Layout.fillHeight: true
                 color: uiPalette.surface
@@ -337,13 +347,11 @@ ApplicationWindow {
                 Rectangle {
                     // 只在「书架/发现/订阅/书源/替换规则/设置」这些一级页面显示底部 Tab；
                     // 详情、目录、搜索、阅读等二级页面隐藏，把纵向空间留给内容。
-                    readonly property var tabPages: ["shelf", "explore", "rss", "source",
-                                                     "replaceRules", "settings"]
-                    readonly property string curPage: stack.currentItem ? stack.currentItem.pageName : ""
-                    visible: shell.width < 800 && tabPages.indexOf(curPage) >= 0
+                    // 判定统一走 shell.bottomTabVisible（Toast 也要用同一份）。
+                    visible: shell.bottomTabVisible
                     Layout.fillWidth: true
                     height: 56
-                    color: uiPalette.surface
+                    color: uiPalette.bottom
                     RowLayout {
                         anchors.fill: parent
                         spacing: 0
@@ -403,6 +411,7 @@ ApplicationWindow {
         message: app.statusMessage
         paletteBg: uiPalette.surface2
         paletteText: uiPalette.text
+        bottomInset: shell.bottomTabVisible ? 56 : 0
     }
 
     // 边缘拉伸：顺序放置，四角覆盖在边条之上。
@@ -416,6 +425,17 @@ ApplicationWindow {
     ResizeHandle { win: shell; edges: 12; anchors.right: parent.right; anchors.bottom: parent.bottom; width: 10; height: 10; z: 6 }
 
     // 窗口安全区随尺寸/旋转/系统栏变化重算；启动时系统上报可能稍晚，补一次延时刷新。
+    // 主题切换时（app.theme 经 readerChanged 通知）同步底部系统导航栏底色。
+    Connections {
+        target: app
+        function onReaderChanged() {
+            if (platform.isMobile && !shell.readerMode) {
+                platform.setStatusBarColor(uiPalette.primary)
+                platform.setNavigationBarColor(uiPalette.bottom)
+            }
+        }
+    }
+
     onWidthChanged: { platform.refreshInsets(shell); resetQtSafePadding() }
     onHeightChanged: { platform.refreshInsets(shell); resetQtSafePadding() }
     Timer {
@@ -437,8 +457,10 @@ ApplicationWindow {
         if (stack.depth === 0)
             stack.push(shelfComp)
         // 非阅读页状态栏统一用主色，和顶部工具栏连成一片（冷启动首屏）。
-        if (platform.isMobile)
+        if (platform.isMobile) {
             platform.setStatusBarColor(uiPalette.primary)
+            platform.setNavigationBarColor(uiPalette.bottom)
+        }
         app.checkIncomingBook()
         platform.refreshInsets(shell)
     }

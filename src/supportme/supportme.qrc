@@ -2,5 +2,9 @@
     <qresource prefix="/support">
         <file alias="wechatpay.jpg">wechatpay.jpg</file>
         <file alias="aipay.jpg">aipay.jpg</file>
+        <!-- 只裁二维码本体的方图（900x900，静区完整、实测可解码）；
+             竖版海报在窄屏上被 PreserveAspectFit 缩到很小，二维码很难扫。 -->
+        <file alias="wechatpay_qr.jpg">wechatpay_qr.jpg</file>
+        <file alias="aipay_qr.jpg">aipay_qr.jpg</file>
     </qresource>
 </RCC>

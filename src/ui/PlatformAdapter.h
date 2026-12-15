@@ -61,6 +61,8 @@ public:
     Q_INVOKABLE void setStatusBarHidden(bool hidden);
     // 阅读状态栏配色：Android 状态栏背景跟随阅读主题，图标自动切换深浅；桌面 no-op。
     Q_INVOKABLE void setStatusBarColor(const QString &color);
+    // 底部系统导航栏配色：Android 导航栏底色与图标明暗跟随主题/阅读背景；桌面 no-op。
+    Q_INVOKABLE void setNavigationBarColor(const QString &color);
     // 阅读时保持亮屏：0 默认 / 1-3 分钟 / 4 常亮；桌面 no-op。
     Q_INVOKABLE void setKeepLight(int mode);
     // 阅读时屏幕方向：0 跟随系统 / 1 竖屏 / 2 横屏 / 3 自动旋转 / 4 反向竖屏；桌面 no-op。

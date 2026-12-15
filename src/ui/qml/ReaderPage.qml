@@ -84,6 +84,7 @@ Page {
     // Android 侧据此同步状态栏颜色与图标明暗；桌面为 no-op。
     function syncStatusBar() {
         platform.setStatusBarColor(rc.bgColor)
+        platform.setNavigationBarColor(rc.bgColor)
     }
 
     Component.onCompleted: {
@@ -106,8 +107,9 @@ Page {
         platform.setScreenOrientation(0)
         platform.setImmersive(false)
         platform.setStatusBarHidden(false)
-        // 离开阅读页恢复应用默认状态栏（移动端顶栏主色）。
+        // 离开阅读页恢复应用默认状态栏（移动端顶栏主色）与底部导航栏底色。
         platform.setStatusBarColor(uiPalette.primary)
+        platform.setNavigationBarColor(uiPalette.bottom)
         if (nav && nav.setWindowFullScreen)
             nav.setWindowFullScreen(false)
     }
@@ -122,10 +124,12 @@ Page {
         }
         platform.setImmersive(visible && rc.fullScreen)
         platform.setStatusBarHidden(visible && rc.immersive)
-        if (visible)
+        if (visible) {
             syncStatusBar()
-        else
+        } else {
             platform.setStatusBarColor(uiPalette.primary)
+            platform.setNavigationBarColor(uiPalette.bottom)
+        }
     }
 
     // 阅读期间保持亮屏 / 锁定屏幕方向（对应 legado keep_light + screenOrientation）
@@ -162,7 +166,12 @@ Page {
         // 重新分页会改变页内容，正在进行的翻页动画必须放弃
         cancelFlip()
         pages = app.paginate(pageArea.width, pageArea.height)
-        if (jumpLastPage && pages.length > 0) {
+        if (jumpFirstPage && pages.length > 0) {
+            // 下一章翻页：新章节从头开始（对齐 legado PageView；否则会沿用上一章的
+            // 页码停在末章尾页，见「第三章结尾点下一章跳到第四章结尾」）。
+            pageIndex = 0
+            jumpFirstPage = false
+        } else if (jumpLastPage && pages.length > 0) {
             // 上一章翻页：新章节加载完成后停到最后一页（legado 的 PageView 行为）
             pageIndex = pages.length - 1
             jumpLastPage = false
@@ -201,6 +210,7 @@ Page {
         if (pageIndex < pageCount - 1) {
             startFlip(pageIndex + 1, true)
         } else if (app.currentChapterIndex < app.chapterCount - 1) {
+            jumpFirstPage = true
             app.nextChapter()
         } else {
             app.setStatus("已是最后一章")
@@ -219,6 +229,7 @@ Page {
         }
     }
     property bool jumpLastPage: false
+    property bool jumpFirstPage: false
 
     function startFlip(target, forward) {
         if (rc.pageAnim === "none") {
@@ -594,8 +605,8 @@ Page {
         case 0: page.toggleMenu(); break
         case 1: turnNext(); break
         case 2: turnPrev(); break
-        case 3: app.nextChapter(); break
-        case 4: app.prevChapter(); break
+        case 3: page.jumpFirstPage = true; app.nextChapter(); break
+        case 4: page.jumpLastPage = true; app.prevChapter(); break
         case 5: app.tts.prevParagraph(); break
         case 6: app.tts.nextParagraph(); break
         case 7: app.addBookmark(app.currentChapterTitle); break
@@ -1310,20 +1321,13 @@ Page {
         }
     }
 
-    // ---- 页眉（legado header：章节名 + 分隔线） ----
+    // ---- 页眉（仅保留分隔线，不在顶部重复显示章节名） ----
     Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
         height: Math.max(rc.paddingT, 16)
         visible: app.currentBookType === 0 && !page.menuVisible && page.menuSheet === 0 && rc.showHeaderLine
-        Label {
-            anchors.left: parent.left; anchors.leftMargin: rc.paddingH
-            anchors.verticalCenter: parent.verticalCenter
-            text: app.currentChapterTitle
-            color: rc.textColor; opacity: 0.55; font.pixelSize: 11
-            elide: Text.ElideRight
-        }
         Rectangle {
             anchors.bottom: parent.bottom
             width: parent.width; height: 1
@@ -1577,7 +1581,7 @@ Page {
                     text: "上一章"
                     color: app.currentChapterIndex > 0 ? page.topFg : page.topFgSub
                     font.pixelSize: 13
-                    MouseArea { anchors.fill: parent; onClicked: { page.menuVisible = false; app.prevChapter() } }
+                    MouseArea { anchors.fill: parent; onClicked: { page.menuVisible = false; page.jumpLastPage = true; app.prevChapter() } }
                 }
                 Slider {
                     id: pageSlider
@@ -1595,7 +1599,7 @@ Page {
                     text: "下一章"
                     color: app.currentChapterIndex < app.chapterCount - 1 ? page.topFg : page.topFgSub
                     font.pixelSize: 13
-                    MouseArea { anchors.fill: parent; onClicked: { page.menuVisible = false; app.nextChapter() } }
+                    MouseArea { anchors.fill: parent; onClicked: { page.menuVisible = false; page.jumpFirstPage = true; app.nextChapter() } }
                 }
             }
 
@@ -1811,7 +1815,7 @@ Page {
                                             width: 34; height: 34; radius: 17
                                             color: modelData.bg
                                             border.color: rc.themeName === modelData.name && !rc.nightMode
-                                                          ? uiPalette.primary : uiPalette.borderStrong
+                                                          ? uiPalette.accent : uiPalette.borderStrong
                                             border.width: rc.themeName === modelData.name && !rc.nightMode ? 3 : 1
                                             Text {
                                                 anchors.centerIn: parent
@@ -1825,7 +1829,7 @@ Page {
                                                 anchors.right: parent.right
                                                 anchors.bottom: parent.bottom
                                                 width: 12; height: 12; radius: 6
-                                                color: uiPalette.primary
+                                                color: uiPalette.accent
                                                 GlyphIcon { anchors.centerIn: parent; name: "check"; size: 8; color: "#FFF" }
                                             }
                                         }
@@ -1833,7 +1837,7 @@ Page {
                                             anchors.horizontalCenter: parent.horizontalCenter
                                             text: modelData.name === "微信读书" ? "微信" : modelData.name.replace("预设", "")
                                             color: rc.themeName === modelData.name && !rc.nightMode
-                                                   ? uiPalette.primary : page.menuFgSub
+                                                   ? uiPalette.accent : page.menuFgSub
                                             font.pixelSize: 9
                                         }
                                     }
@@ -1855,7 +1859,7 @@ Page {
                                         color: rc.presets.length > 0
                                                ? rc.presets[Math.max(0, Math.min(rc.presetIndex, rc.presets.length - 1))].nightBg
                                                : "#000000"
-                                        border.color: rc.nightMode ? uiPalette.primary : uiPalette.borderStrong
+                                        border.color: rc.nightMode ? uiPalette.accent : uiPalette.borderStrong
                                         border.width: rc.nightMode ? 3 : 1
                                         Text {
                                             anchors.centerIn: parent
@@ -1870,13 +1874,13 @@ Page {
                                             anchors.right: parent.right
                                             anchors.bottom: parent.bottom
                                             width: 12; height: 12; radius: 6
-                                            color: uiPalette.primary
+                                            color: uiPalette.accent
                                             GlyphIcon { anchors.centerIn: parent; name: "check"; size: 8; color: "#FFF" }
                                         }
                                     }
                                     Text {
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        text: "夜间"; color: rc.nightMode ? uiPalette.primary : page.menuFgSub
+                                        text: "夜间"; color: rc.nightMode ? uiPalette.accent : page.menuFgSub
                                         font.pixelSize: 9
                                     }
                                 }
@@ -1892,7 +1896,7 @@ Page {
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         width: 34; height: 34; radius: 17
                                         color: page.menuChip
-                                        border.color: rc.bgImage !== "" ? uiPalette.primary : uiPalette.borderStrong
+                                        border.color: rc.bgImage !== "" ? uiPalette.accent : uiPalette.borderStrong
                                         border.width: rc.bgImage !== "" ? 2 : 1
                                         Text { anchors.centerIn: parent; text: rc.bgImage !== "" ? "图" : "+"
                                                color: page.menuFg; font.pixelSize: 15 }

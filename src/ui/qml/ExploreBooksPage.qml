@@ -2,22 +2,41 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 
-// 发现书籍列表（对应 legado ExploreShowActivity）：按分类地址抓取并支持加载更多。
+// 识典古籍搜索结果页：支持继续加载更多并进入详情/加入书架。
 Page {
     id: page
     property var nav: null
     readonly property string pageName: "exploreBooks"
-    property string sourceName: ""
-    property string sourceUrl: ""
-    property string categoryTitle: ""
-    property string categoryUrl: ""
-    title: categoryTitle || "发现"
+    property string searchKeyword: ""
+    title: "识典古籍搜索"
     background: Rectangle { color: uiPalette.bg }
 
     readonly property color barText: platform.isMobile ? "#FFFFFF" : uiPalette.text
     readonly property color barBg: platform.isMobile ? uiPalette.primary : uiPalette.surface
+    property bool searched: false
 
-    Component.onCompleted: app.exploreBooks(sourceUrl, categoryUrl)
+    function coverSource(url) {
+        if (!url)
+            return ""
+        if (url.indexOf("http://") === 0 || url.indexOf("https://") === 0
+                || url.indexOf("file:") === 0 || url.indexOf("qrc:") === 0)
+            return url
+        return platform.toFileUrl(url)
+    }
+
+    function doSearch() {
+        var key = keyField.text.trim()
+        if (key.length === 0)
+            return
+        searched = true
+        app.shidianSearch(key)
+    }
+
+    Component.onCompleted: {
+        keyField.text = searchKeyword
+        if (searchKeyword.trim().length > 0)
+            doSearch()
+    }
 
     Rectangle {
         id: bar
@@ -34,11 +53,11 @@ Page {
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 4
-            anchors.rightMargin: 12
-            spacing: 4
+            anchors.rightMargin: 7
+            spacing: 6
 
             Item {
-                Layout.preferredWidth: 40
+                Layout.preferredWidth: 36
                 Layout.fillHeight: true
                 GlyphIcon {
                     anchors.centerIn: parent
@@ -47,42 +66,60 @@ Page {
                 MouseArea { anchors.fill: parent; onClicked: nav.back() }
             }
 
-            ColumnLayout {
+            Rectangle {
                 Layout.fillWidth: true
-                spacing: 0
-                Label {
-                    text: page.categoryTitle
-                    color: barText
-                    font.pixelSize: 15
-                    font.bold: true
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-                Label {
-                    text: page.sourceName
-                    color: platform.isMobile ? Qt.rgba(1, 1, 1, 0.75) : uiPalette.subText
-                    font.pixelSize: 11
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
+                Layout.preferredHeight: 36
+                Layout.alignment: Qt.AlignVCenter
+                radius: 18
+                color: platform.isMobile ? "#FFFFFF" : uiPalette.surface2
+                border.color: platform.isMobile ? "transparent" : uiPalette.border
+                border.width: 1
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 11
+                    anchors.rightMargin: 6
+                    spacing: 6
+
+                    GlyphIcon { name: "search"; size: 17; color: uiPalette.subText }
+
+                    TextInput {
+                        id: keyField
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: uiPalette.text
+                        font.pixelSize: 14
+                        selectByMouse: true
+                        clip: true
+                        onAccepted: page.doSearch()
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: 48
+                        Layout.preferredHeight: 28
+                        Layout.alignment: Qt.AlignVCenter
+                        radius: 14
+                        color: uiPalette.primary
+                        Text {
+                            anchors.centerIn: parent
+                            text: "搜索"
+                            color: "#FFFFFF"
+                            font.pixelSize: 12
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: page.doSearch()
+                        }
+                    }
                 }
             }
 
             BusyIndicator {
                 visible: app.exploreLoading
                 running: app.exploreLoading
-                Layout.preferredWidth: 30
-                Layout.preferredHeight: 30
-            }
-
-            Rectangle {
-                radius: 11; height: 22; implicitWidth: 52
-                color: platform.isMobile ? Qt.rgba(1, 1, 1, 0.18) : uiPalette.primaryLight
-                Text {
-                    anchors.centerIn: parent
-                    text: app.exploreResults.count + " 本"
-                    color: platform.isMobile ? "#FFFFFF" : uiPalette.primary
-                    font.pixelSize: 12
-                }
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
             }
         }
     }
@@ -106,7 +143,7 @@ Page {
 
         delegate: Rectangle {
             width: list.width - 4
-            height: 96
+            height: 108
             radius: 8
             color: uiPalette.surface
             border.color: uiPalette.border
@@ -123,15 +160,24 @@ Page {
                 spacing: 12
 
                 Rectangle {
-                    Layout.preferredWidth: 50
-                    Layout.fillHeight: true
+                    Layout.preferredWidth: 56
+                    Layout.preferredHeight: 82
                     radius: 4
+                    clip: true
                     gradient: Gradient {
                         GradientStop { position: 0.0; color: uiPalette.heroStart }
                         GradientStop { position: 1.0; color: uiPalette.heroEnd }
                     }
+                    Image {
+                        anchors.fill: parent
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        cache: true
+                        source: model.cover ? page.coverSource(model.cover) : ""
+                    }
                     Text {
                         anchors.centerIn: parent
+                        visible: !model.cover
                         text: model.name ? model.name.charAt(0) : "书"
                         color: "#FFFFFF"
                         font.pixelSize: 24
@@ -154,7 +200,7 @@ Page {
                             elide: Text.ElideRight
                         }
                         Rectangle {
-                            visible: model.inShelf
+                            visible: model.inShelf === true
                             radius: 8
                             color: uiPalette.primaryLight
                             implicitWidth: 48; implicitHeight: 18
@@ -167,18 +213,20 @@ Page {
                         }
                     }
                     Label {
-                        text: (model.author || "未知作者") + (model.kind ? "  ·  " + model.kind : "")
+                        text: (model.author || "佚名") + (model.kind ? "  ·  " + model.kind : "")
                         color: uiPalette.subText
                         font.pixelSize: 12
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                     }
                     Label {
-                        text: model.latest || "暂无最新章节"
+                        Layout.fillWidth: true
+                        text: model.intro || model.latest || ""
                         color: uiPalette.subText
                         font.pixelSize: 11
-                        Layout.fillWidth: true
                         elide: Text.ElideRight
+                        maximumLineCount: 2
+                        wrapMode: Text.Wrap
                     }
                     Label {
                         text: model.originName || ""
@@ -202,13 +250,6 @@ Page {
             width: list.width
             height: 56
             visible: app.exploreResults.count > 0
-            Text {
-                anchors.centerIn: parent
-                visible: !app.exploreHasMore
-                text: "没有更多了"
-                color: uiPalette.subText
-                font.pixelSize: 12
-            }
             Button {
                 anchors.centerIn: parent
                 visible: app.exploreHasMore
@@ -216,13 +257,20 @@ Page {
                 enabled: !app.exploreLoading
                 onClicked: app.exploreMore()
             }
+            Text {
+                anchors.centerIn: parent
+                visible: !app.exploreHasMore
+                text: app.exploreMessage || "没有更多了"
+                color: uiPalette.subText
+                font.pixelSize: 12
+            }
         }
     }
 
     Item {
         anchors.centerIn: parent
         visible: !app.exploreLoading && app.exploreResults.count === 0
-        width: 300; height: 160
+        width: 320; height: 180
         GlyphIcon {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
@@ -231,14 +279,14 @@ Page {
         Text {
             anchors.top: parent.top; anchors.topMargin: 66
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "该分类暂无内容"
+            text: !page.searched ? "搜索识典古籍" : "没有找到相关书籍"
             color: uiPalette.text; font.pixelSize: 16; font.bold: true
         }
         Text {
-            anchors.top: parent.top; anchors.topMargin: 96
+            anchors.top: parent.top; anchors.topMargin: 98
             anchors.horizontalCenter: parent.horizontalCenter
-            width: parent.width
-            text: app.exploreMessage || "可尝试切换其他分类"
+            width: parent.width - 20
+            text: app.exploreMessage || (page.searched ? "换个书名或作者试试" : "输入古籍书名或作者开始搜索")
             color: uiPalette.subText; font.pixelSize: 12
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap

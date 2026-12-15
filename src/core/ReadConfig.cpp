@@ -21,16 +21,36 @@ struct Preset {
     const char *text;
     const char *nightBg;
     const char *nightText;
+    // 排版参数：legado 每个主题 Config 都带独立排版，切换预设时一并生效。
+    // 微信读书取 readConfig.json 原值；预设1-5 在 JSON 里只写了配色，其余沿用
+    // legado Config 默认值（textSize 20 / letterSpacing 0.1 / line 12 / 段距 2 /
+    // 边距 16-6-6 / 页脚线开）。
+    int textSize;
+    double letterSpacing;
+    int lineSpacingExtra;
+    int paragraphSpacing;
+    int paragraphIndent;
+    int paddingH;
+    int paddingT;
+    int paddingB;
+    bool showHeaderLine;
+    bool showFooterLine;
 };
 // 与 legado app/src/main/assets/defaultData/readConfig.json 完全一致：
-// 微信读书（默认浅绿）+ 预设1-5，每个预设都带自己的夜间底色/文字色。
+// 微信读书（默认浅绿）+ 预设1-5，每个预设都带自己的夜间底色/文字色与排版。
 const Preset kPresets[] = {
-    { "微信读书", "#C0EDC6", "#0B0B0B", "#000000", "#ADADAD" },
-    { "预设1",   "#FFFFFF", "#000000", "#000000", "#FFFFFF" },
-    { "预设2",   "#DDC090", "#3E3422", "#3C3F43", "#DCDFE1" },
-    { "预设3",   "#C2D8AA", "#596C44", "#3C3F43", "#88C16F" },
-    { "预设4",   "#DBB8E2", "#68516C", "#3C3F43", "#F6AEAE" },
-    { "预设5",   "#ABCEE0", "#3D4C54", "#3C3F43", "#90BFF5" },
+    { "微信读书", "#C0EDC6", "#0B0B0B", "#000000", "#ADADAD",
+      24, 0.0, 10, 6, 2, 22, 5, 4, true, true },
+    { "预设1",   "#FFFFFF", "#000000", "#000000", "#FFFFFF",
+      20, 0.1, 12, 2, 2, 16, 6, 6, false, true },
+    { "预设2",   "#DDC090", "#3E3422", "#3C3F43", "#DCDFE1",
+      20, 0.1, 12, 2, 2, 16, 6, 6, false, true },
+    { "预设3",   "#C2D8AA", "#596C44", "#3C3F43", "#88C16F",
+      20, 0.1, 12, 2, 2, 16, 6, 6, false, true },
+    { "预设4",   "#DBB8E2", "#68516C", "#3C3F43", "#F6AEAE",
+      20, 0.1, 12, 2, 2, 16, 6, 6, false, true },
+    { "预设5",   "#ABCEE0", "#3D4C54", "#3C3F43", "#90BFF5",
+      20, 0.1, 12, 2, 2, 16, 6, 6, false, true },
 };
 const int kPresetCount = int(sizeof(kPresets) / sizeof(kPresets[0]));
 
@@ -131,7 +151,8 @@ QVariantList ReadConfig::presets() const
             { QStringLiteral("bg"), QString::fromUtf8(kPresets[i].bg) },
             { QStringLiteral("text"), QString::fromUtf8(kPresets[i].text) },
             { QStringLiteral("nightBg"), QString::fromUtf8(kPresets[i].nightBg) },
-            { QStringLiteral("nightText"), QString::fromUtf8(kPresets[i].nightText) } });
+            { QStringLiteral("nightText"), QString::fromUtf8(kPresets[i].nightText) },
+            { QStringLiteral("textSize"), kPresets[i].textSize } });
     return list;
 }
 
@@ -152,6 +173,17 @@ void ReadConfig::applyPreset(int index)
     m_text = QString::fromUtf8(kPresets[index].text);
     m_nightBg = QString::fromUtf8(kPresets[index].nightBg);
     m_nightText = QString::fromUtf8(kPresets[index].nightText);
+    // legado 切换样式会连带切到该样式的排版配置
+    m_textSize = kPresets[index].textSize;
+    m_letterSpacing = kPresets[index].letterSpacing;
+    m_lineSpacingExtra = kPresets[index].lineSpacingExtra;
+    m_paragraphSpacing = kPresets[index].paragraphSpacing;
+    m_paragraphIndent = kPresets[index].paragraphIndent;
+    m_paddingH = kPresets[index].paddingH;
+    m_paddingT = kPresets[index].paddingT;
+    m_paddingB = kPresets[index].paddingB;
+    m_showHeaderLine = kPresets[index].showHeaderLine;
+    m_showFooterLine = kPresets[index].showFooterLine;
     emit changed();
 }
 
@@ -398,7 +430,7 @@ void ReadConfig::save()
     root.insert("keepLight", m_keepLight);
     root.insert("screenOrientation", m_screenOrientation);
     root.insert("nightMode", m_nightMode);
-    root.insert("readConfigVersion", 5);
+    root.insert("readConfigVersion", 6);
     QJsonArray actions;
     for (const QVariant &v : m_clickActions)
         actions.append(v.toInt());
@@ -414,11 +446,11 @@ void ReadConfig::load()
     if (!file.open(QIODevice::ReadOnly))
         return;
     const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
-    m_textSize = root.value("textSize").toInt(22);
+    m_textSize = root.value("textSize").toInt(24);
     m_titleSize = root.value("titleSize").toInt(0);
     m_textBold = root.value("textBold").toInt(0);
     m_letterSpacing = root.value("letterSpacing").toDouble(0.0);
-    m_lineSpacingExtra = root.value("lineSpacingExtra").toInt(12);
+    m_lineSpacingExtra = root.value("lineSpacingExtra").toInt(10);
     m_paragraphSpacing = root.value("paragraphSpacing").toInt(6);
     m_paragraphIndent = root.value("paragraphIndent").toInt(2);
     m_fontPath = root.value("fontPath").toString();
@@ -444,9 +476,9 @@ void ReadConfig::load()
         }
     }
     m_pageAnim = root.value("pageAnim").toString("cover");
-    m_paddingH = root.value("paddingH").toInt(24);
-    m_paddingB = root.value("paddingB").toInt(16);
-    m_paddingT = root.value("paddingT").toInt(0);
+    m_paddingH = root.value("paddingH").toInt(22);
+    m_paddingB = root.value("paddingB").toInt(4);
+    m_paddingT = root.value("paddingT").toInt(5);
     // v1/v2 的旧默认上下边距为 32；旧配置中仍为 32 的值收窄到 24。
     if (configVersion < 3) {
         if (m_paddingT == 32)
@@ -464,8 +496,27 @@ void ReadConfig::load()
     // v5：顶部默认留白再收窄到 0（有页眉时仍由页眉高度保底）。
     if (configVersion < 5 && m_paddingT == 12)
         m_paddingT = 0;
-    m_showHeaderLine = root.value("showHeaderLine").toBool(false);
-    m_showFooterLine = root.value("showFooterLine").toBool(false);
+    m_showHeaderLine = root.value("showHeaderLine").toBool(true);
+    m_showFooterLine = root.value("showFooterLine").toBool(true);
+    // v6：默认排版对齐 legado 微信读书预设（24 号 / 字距 0 / 行距 10 / 边距 22-5-4 /
+    // 页眉页脚线开）。只迁移仍然停留在旧默认组合的配置，用户自定义过的保持不动；
+    // 之后点击主题预设圆块也会按 legado 各样式的排版值切换。
+    if (configVersion < 6
+        && m_textSize == 20 && qAbs(m_letterSpacing - 0.1) < 1e-6
+        && m_lineSpacingExtra == 12 && m_paragraphSpacing == 6 && m_paragraphIndent == 2
+        && m_paddingH == 16 && m_paddingT == 0 && m_paddingB == 6
+        && !m_showHeaderLine && !m_showFooterLine) {
+        m_textSize = kPresets[0].textSize;
+        m_letterSpacing = kPresets[0].letterSpacing;
+        m_lineSpacingExtra = kPresets[0].lineSpacingExtra;
+        m_paragraphSpacing = kPresets[0].paragraphSpacing;
+        m_paragraphIndent = kPresets[0].paragraphIndent;
+        m_paddingH = kPresets[0].paddingH;
+        m_paddingT = kPresets[0].paddingT;
+        m_paddingB = kPresets[0].paddingB;
+        m_showHeaderLine = kPresets[0].showHeaderLine;
+        m_showFooterLine = kPresets[0].showFooterLine;
+    }
     m_showFooterTime = root.value("showFooterTime").toBool(true);
     m_showFooterBattery = root.value("showFooterBattery").toBool(false);
     m_showFooterChapterName = root.value("showFooterChapterName").toBool(true);

@@ -1,5 +1,6 @@
 #include "AppController.h"
 #include "BookSourceManager.h"
+#include "ChineseConverter.h"
 #include "EpubBook.h"
 #include "HttpClient.h"
 #include "JsonStore.h"
@@ -9,6 +10,7 @@
 #include "ReplaceRule.h"
 #include "RuleEngine.h"
 #include "Settings.h"
+#include "ShidianClient.h"
 #include "TtsController.h"
 
 #include <QCryptographicHash>
@@ -44,6 +46,18 @@
 // ---------------------------------------------------------------------------
 // 模型
 // ---------------------------------------------------------------------------
+// legado 主题 id：default/blue/black/amoled。旧版曾用 paper/sepia/green/dark，
+// 首次加载时做一次兼容映射，避免升级后界面掉回默认。
+static QString normalizeThemeId(const QString &theme)
+{
+    if (theme == QLatin1String("default") || theme == QLatin1String("blue")
+        || theme == QLatin1String("black") || theme == QLatin1String("amoled"))
+        return theme;
+    if (theme == QLatin1String("dark"))
+        return QStringLiteral("black");
+    return QStringLiteral("default");
+}
+
 BookListModel::BookListModel(QObject *parent) : QAbstractListModel(parent) {}
 
 int BookListModel::rowCount(const QModelIndex &parent) const
@@ -56,7 +70,8 @@ QHash<int, QByteArray> BookListModel::roleNames() const
     return {{UrlRole, "url"}, {NameRole, "name"}, {AuthorRole, "author"},
             {CoverRole, "cover"}, {OriginRole, "origin"}, {OriginNameRole, "originName"},
             {IntroRole, "intro"}, {LatestRole, "latest"}, {ProgressRole, "progress"},
-            {ChapterCountRole, "chapterCount"}, {ChapterIndexRole, "chapterIndex"}};
+            {ChapterCountRole, "chapterCount"}, {ChapterIndexRole, "chapterIndex"},
+            {DurChapterTitleRole, "durChapterTitle"}, {LatestTimeRole, "latestChapterTime"}};
 }
 
 QVariant BookListModel::data(const QModelIndex &index, int role) const
@@ -77,6 +92,8 @@ QVariant BookListModel::data(const QModelIndex &index, int role) const
                 ? int((b.durChapterIndex + 1) * 100 / b.totalChapterNum) : 0;
     case ChapterCountRole: return b.totalChapterNum;
     case ChapterIndexRole: return b.durChapterIndex;
+    case DurChapterTitleRole: return b.durChapterTitle;
+    case LatestTimeRole: return b.latestChapterTime;
     }
     return QVariant();
 }
@@ -93,6 +110,7 @@ QVariantMap BookListModel::get(int row) const
     m.insert(QStringLiteral("author"), b.author);
     m.insert(QStringLiteral("intro"), b.displayIntro());
     m.insert(QStringLiteral("cover"), b.displayCover());
+    m.insert(QStringLiteral("coverUrl"), b.displayCover());
     m.insert(QStringLiteral("originName"), b.originName);
     m.insert(QStringLiteral("latest"), b.latestChapterTitle);
     m.insert(QStringLiteral("kind"), b.kind);
@@ -155,8 +173,11 @@ QVariantMap SearchListModel::get(int row) const
     m.insert(QStringLiteral("author"), b.author);
     m.insert(QStringLiteral("intro"), b.intro);
     m.insert(QStringLiteral("cover"), b.coverUrl);
+    m.insert(QStringLiteral("coverUrl"), b.coverUrl);
     m.insert(QStringLiteral("originName"), b.originName);
     m.insert(QStringLiteral("latest"), b.latestChapterTitle);
+    m.insert(QStringLiteral("kind"), b.kind);
+    m.insert(QStringLiteral("type"), b.type);
     m.insert(QStringLiteral("inShelf"), b.inShelf);
     return m;
 }
@@ -303,13 +324,22 @@ bool sourceInGroup(const BookSource &source, const QString &group)
 
 QVector<BookSource> SourceListModel::filteredSources() const
 {
-    if (m_groupFilter.isEmpty())
+    const bool noFilter = m_groupFilter.isEmpty() && m_searchFilter.isEmpty();
+    if (noFilter)
         return m_allSources;
+    const QString kw = m_searchFilter.trimmed();
     QVector<BookSource> out;
     out.reserve(m_allSources.size());
     for (const BookSource &s : m_allSources) {
-        if (sourceInGroup(s, m_groupFilter))
-            out.append(s);
+        if (!sourceInGroup(s, m_groupFilter))
+            continue;
+        if (!kw.isEmpty()) {
+            const Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+            if (!s.name().contains(kw, cs) && !s.group().contains(kw, cs)
+                && !s.url().contains(kw, cs))
+                continue;
+        }
+        out.append(s);
     }
     return out;
 }
@@ -368,6 +398,17 @@ void SourceListModel::setGroupFilter(const QString &group)
     emit countChanged();
 }
 
+void SourceListModel::setSearchFilter(const QString &text)
+{
+    if (m_searchFilter == text)
+        return;
+    beginResetModel();
+    m_searchFilter = text;
+    m_sources = filteredSources();
+    endResetModel();
+    emit countChanged();
+}
+
 QStringList SourceListModel::groups() const
 {
     QStringList out;
@@ -407,7 +448,7 @@ AppController::AppController(QObject *parent)
     m_lineHeight = Settings::store()->value(QStringLiteral("lineHeight"), 1.7).toDouble();
     m_paragraphIndent = Settings::integer(QStringLiteral("paragraphIndent"), 0);
     m_brightness = Settings::integer(QStringLiteral("brightness"), 100);
-    m_theme = Settings::string(QStringLiteral("theme"), QStringLiteral("paper"));
+    m_theme = normalizeThemeId(Settings::string(QStringLiteral("theme"), QStringLiteral("default")));
     m_shelfSort = Settings::string(QStringLiteral("shelfSort"), QStringLiteral("recent"));
     m_shelfGrid = Settings::boolean(QStringLiteral("shelfGrid"), true);
     m_sourceGroup = Settings::string(QStringLiteral("sourceGroup"));
@@ -418,6 +459,8 @@ AppController::AppController(QObject *parent)
     refreshRssSources();
     loadBookmarks();
     syncSourceCookies();
+    m_shidian = new ShidianClient(this);
+    QTimer::singleShot(800, this, [this]() { m_shidian->prewarm(); });
 }
 
 void AppController::setStatus(const QString &text)
@@ -502,10 +545,11 @@ void AppController::setFontSize(int size)
 
 void AppController::setTheme(const QString &theme)
 {
-    if (m_theme == theme)
+    const QString id = normalizeThemeId(theme);
+    if (m_theme == id)
         return;
-    m_theme = theme;
-    Settings::setValue(QStringLiteral("theme"), theme);
+    m_theme = id;
+    Settings::setValue(QStringLiteral("theme"), id);
     emit readerChanged();
 }
 
@@ -1207,6 +1251,16 @@ void AppController::importSourcesFromUrl(const QString &url)
             if (!error.isEmpty() || status < 200 || status >= 300) {
                 self->completeSourceImport(QStringLiteral("书源下载失败：") +
                                            (error.isEmpty() ? QString::number(status) : error));
+                return;
+            }
+            // GitHub 仓库首页 / README 返回 HTML，解析后只会得到"未识别到书源"，
+            // 用户往往不知道要粘 raw / CDN 直链。提前给出可操作提示。
+            const QString head = QString::fromUtf8(data.left(2048));
+            if (head.contains(QStringLiteral("<html"), Qt::CaseInsensitive)
+                || head.contains(QStringLiteral("<!DOCTYPE html"), Qt::CaseInsensitive)) {
+                self->completeSourceImport(
+                    QStringLiteral("书源下载失败：该地址返回网页而非书源 JSON。请粘贴 raw / CDN 直链，"
+                                   "例如 https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yck-novel.json"));
                 return;
             }
             self->scheduleSourceImportTextStarted(QString::fromUtf8(data));
@@ -2460,7 +2514,7 @@ bool AppController::applyBackupJson(const QJsonObject &root)
     m_lineHeight = Settings::store()->value(QStringLiteral("lineHeight"), 1.7).toDouble();
     m_paragraphIndent = Settings::integer(QStringLiteral("paragraphIndent"), 0);
     m_brightness = Settings::integer(QStringLiteral("brightness"), 100);
-    m_theme = Settings::string(QStringLiteral("theme"), QStringLiteral("paper"));
+    m_theme = normalizeThemeId(Settings::string(QStringLiteral("theme"), QStringLiteral("default")));
     m_shelfSort = Settings::string(QStringLiteral("shelfSort"), QStringLiteral("recent"));
     m_shelfGrid = Settings::boolean(QStringLiteral("shelfGrid"), true);
     m_rssSort = Settings::string(QStringLiteral("rssSort"), QStringLiteral("custom"));
@@ -3169,6 +3223,53 @@ void AppController::updateNextBook()
     Book book;
     if (Book *p = JsonStore::instance()->findBook(url))
         book = *p;
+    if (!book.url.isEmpty() && ShidianClient::isShidianOrigin(book.origin)) {
+        if (!m_shidian) {
+            ++m_updateDone;
+            updateNextBook();
+            return;
+        }
+        QPointer<AppController> self(this);
+        m_shidian->fetchBookInfo(ShidianClient::bookIdFromUrl(book.url),
+            [self, book](const QJsonObject &data, const QString &error) {
+            if (!self)
+                return;
+            ++self->m_updateDone;
+            if (error.isEmpty()) {
+                const QJsonObject bookInfo = data.value(QStringLiteral("bookInfo")).toObject();
+                Book updated = book;
+                ShidianClient::applyBookInfo(updated, bookInfo);
+                const QVector<Chapter> chapters = ShidianClient::parseCatalog(bookInfo, updated);
+                if (!chapters.isEmpty()) {
+                    const QString lastTitle = chapters.last().title;
+                    if (Book *p = JsonStore::instance()->findBook(book.url)) {
+                        const bool changed = p->totalChapterNum != chapters.size()
+                            || p->latestChapterTitle != lastTitle;
+                        p->name = updated.name;
+                        p->author = updated.author;
+                        p->kind = updated.kind;
+                        p->coverUrl = updated.coverUrl;
+                        p->intro = updated.intro;
+                        p->totalChapterNum = chapters.size();
+                        p->latestChapterTitle = lastTitle;
+                        p->latestChapterTime = QDateTime::currentMSecsSinceEpoch();
+                        if (changed)
+                            ++self->m_updateFound;
+                        JsonStore::instance()->scheduleSaveBooks();
+                        if (self->m_currentBook.url == book.url) {
+                            self->m_currentBook.totalChapterNum = p->totalChapterNum;
+                            self->m_currentBook.latestChapterTitle = p->latestChapterTitle;
+                        }
+                    }
+                }
+            }
+            if (self->m_updateTotal > 1)
+                self->setStatus(QStringLiteral("更新书架 %1/%2…")
+                                    .arg(self->m_updateDone).arg(self->m_updateTotal));
+            self->updateNextBook();
+        });
+        return;
+    }
     BookSource source;
     for (const BookSource &s : JsonStore::instance()->sources()) {
         if (s.url() == book.origin) { source = s; break; }
@@ -3689,6 +3790,12 @@ void AppController::exploreBooks(const QString &sourceUrl, const QString &catego
 
 void AppController::exploreMore()
 {
+    if (!m_shidianSearchKey.isEmpty()) {
+        if (m_exploreLoading || !m_exploreHasMore)
+            return;
+        shidianSearchPage(m_shidianSearchPage + 1, m_shidianSearchGeneration);
+        return;
+    }
     if (m_exploreLoading || !m_exploreHasMore)
         return;
     fetchExplorePage();
@@ -3820,6 +3927,176 @@ void AppController::addExploreBookToShelf(int row)
     addBookToShelf(book.url, book.origin);
 }
 
+// ---------------------------------------------------------------------------
+// 识典古籍（发现页专用）
+// ---------------------------------------------------------------------------
+void AppController::loadShidianRecommend(bool force)
+{
+    if (!m_shidian)
+        return;
+    if (m_shidianLoading)
+        return;
+    if (m_shidianLoaded && !force && !m_shidianRecommend.isEmpty())
+        return;
+    m_shidianLoading = true;
+    m_shidianMessage.clear();
+    emit shidianChanged();
+    QPointer<AppController> self(this);
+    m_shidian->fetchRecommend([self](const QJsonObject &data, const QString &error) {
+        if (!self)
+            return;
+        self->m_shidianLoading = false;
+        if (!error.isEmpty()) {
+            self->m_shidianMessage = error;
+            self->setStatus(QStringLiteral("识典古籍加载失败：") + error);
+            emit self->shidianChanged();
+            return;
+        }
+        self->parseShidianRecommend(data);
+    });
+}
+
+void AppController::parseShidianRecommend(const QJsonObject &data)
+{
+    QVariantList groups;
+    const QJsonArray list = data.value(QStringLiteral("recommendList")).toArray();
+    for (const QJsonValue &gv : list) {
+        const QJsonObject g = gv.toObject();
+        const QString theme = ChineseConverter::t2s(
+            g.value(QStringLiteral("theme")).toString()).trimmed();
+        QVariantList books;
+        const QJsonArray bookList = g.value(QStringLiteral("bookList")).toArray();
+        for (const QJsonValue &bv : bookList) {
+            Book b = ShidianClient::parseRecommendBook(bv.toObject());
+            if (b.name.isEmpty() || ShidianClient::bookIdFromUrl(b.url).isEmpty())
+                continue;
+            b.inShelf = JsonStore::instance()->findBook(b.url) != nullptr;
+            m_shidianBooks.insert(b.url, b);
+            QVariantMap m;
+            m.insert(QStringLiteral("url"), b.url);
+            m.insert(QStringLiteral("origin"), b.origin);
+            m.insert(QStringLiteral("name"), b.name);
+            m.insert(QStringLiteral("author"), b.author);
+            m.insert(QStringLiteral("intro"), b.intro);
+            m.insert(QStringLiteral("cover"), b.coverUrl);
+            m.insert(QStringLiteral("coverUrl"), b.coverUrl);
+            m.insert(QStringLiteral("originName"), b.originName);
+            m.insert(QStringLiteral("latest"), b.latestChapterTitle);
+            m.insert(QStringLiteral("kind"), b.kind);
+            m.insert(QStringLiteral("type"), b.type);
+            m.insert(QStringLiteral("inShelf"), b.inShelf);
+            books.append(m);
+        }
+        if (books.isEmpty())
+            continue;
+        QVariantMap gm;
+        gm.insert(QStringLiteral("theme"), theme.isEmpty() ? QStringLiteral("推荐") : theme);
+        gm.insert(QStringLiteral("books"), books);
+        groups.append(gm);
+    }
+    m_shidianRecommend = groups;
+    m_shidianLoaded = true;
+    m_shidianMessage = groups.isEmpty() ? QStringLiteral("暂无推荐书籍") : QString();
+    emit shidianChanged();
+}
+
+void AppController::shidianSearch(const QString &keyword)
+{
+    const QString key = keyword.trimmed();
+    if (key.isEmpty()) {
+        setStatus(QStringLiteral("请输入搜索关键词"));
+        return;
+    }
+    ++m_shidianSearchGeneration;
+    m_shidianSearchKey = key;
+    m_shidianSearchId.clear();
+    m_shidianSearchPage = 0;
+    m_exploreBooks.clear();
+    m_explore.setBooks(m_exploreBooks);
+    m_exploreLoading = true;
+    m_exploreHasMore = false;
+    m_exploreMessage.clear();
+    emit exploreChanged();
+    setStatus(QStringLiteral("正在搜索识典古籍…"));
+    shidianSearchPage(1, m_shidianSearchGeneration);
+}
+
+void AppController::shidianSearchPage(int pageNum, int generation)
+{
+    if (!m_shidian || m_shidianSearchKey.isEmpty())
+        return;
+    m_exploreLoading = true;
+    emit exploreChanged();
+    const QString key = m_shidianSearchKey;
+    const QString searchId = m_shidianSearchId;
+    QPointer<AppController> self(this);
+    m_shidian->fetchSearch(key, pageNum, searchId,
+        [self, pageNum, generation](const QJsonObject &data, const QString &error) {
+        if (!self || generation != self->m_shidianSearchGeneration)
+            return;
+        self->m_exploreLoading = false;
+        if (!error.isEmpty()) {
+            if (pageNum <= 1) {
+                self->m_exploreBooks.clear();
+                self->m_explore.setBooks(self->m_exploreBooks);
+                self->m_exploreHasMore = false;
+                self->m_exploreMessage = QStringLiteral("搜索失败：") + error;
+                self->setStatus(self->m_exploreMessage);
+            } else {
+                self->setStatus(QStringLiteral("加载更多失败：") + error);
+            }
+            emit self->exploreChanged();
+            return;
+        }
+        const QJsonArray list = data.value(QStringLiteral("searchBookList")).toArray();
+        QVector<Book> added;
+        for (const QJsonValue &iv : list) {
+            const QJsonObject bookObj = iv.toObject().value(QStringLiteral("book")).toObject();
+            Book b = ShidianClient::parseSearchBook(bookObj);
+            if (b.name.isEmpty() || ShidianClient::bookIdFromUrl(b.url).isEmpty())
+                continue;
+            if (JsonStore::instance()->findBook(b.url) != nullptr)
+                b.inShelf = true;
+            self->m_shidianBooks.insert(b.url, b);
+            bool dup = false;
+            if (pageNum > 1) {
+                for (const Book &old : self->m_exploreBooks) {
+                    if (old.url == b.url) { dup = true; break; }
+                }
+            }
+            if (!dup)
+                added.append(b);
+        }
+        if (pageNum <= 1) {
+            self->m_exploreBooks = added;
+            self->m_explore.setBooks(self->m_exploreBooks);
+        } else {
+            self->m_exploreBooks += added;
+            self->m_explore.appendBooks(added);
+        }
+        self->m_shidianSearchPage = data.value(QStringLiteral("pageNum")).toInt(pageNum);
+        const QString newSearchId = data.value(QStringLiteral("searchId")).toString();
+        if (!newSearchId.isEmpty())
+            self->m_shidianSearchId = newSearchId;
+        self->m_exploreHasMore = data.value(QStringLiteral("hasMore")).toBool(false)
+            && !added.isEmpty();
+        const int total = data.value(QStringLiteral("total")).toInt(self->m_exploreBooks.size());
+        self->m_exploreMessage = pageNum <= 1
+            ? (self->m_exploreBooks.isEmpty()
+                   ? QStringLiteral("没有找到相关书籍")
+                   : QStringLiteral("共找到 %1 本（识典古籍）").arg(total))
+            : QStringLiteral("已加载 %1 本（识典古籍）").arg(self->m_exploreBooks.size());
+        if (pageNum <= 1)
+            self->setStatus(self->m_exploreMessage);
+        emit self->exploreChanged();
+    });
+}
+
+bool AppController::isBookOnShelf(const QString &url) const
+{
+    return JsonStore::instance()->findBook(url) != nullptr;
+}
+
 void AppController::addBookToShelf(const QString &url, const QString &origin)
 {
     Book book;
@@ -3834,6 +4111,8 @@ void AppController::addBookToShelf(const QString &url, const QString &origin)
                 if (b.url == url) { book = b; break; }
             }
         }
+        if (book.url.isEmpty() && m_shidianBooks.contains(url))
+            book = m_shidianBooks.value(url);
     }
     if (book.url.isEmpty()) {
         setStatus(QStringLiteral("加入书架失败：未找到书籍信息"));
@@ -3844,6 +4123,7 @@ void AppController::addBookToShelf(const QString &url, const QString &origin)
     if (book.durChapterTime == 0)
         book.durChapterTime = QDateTime::currentMSecsSinceEpoch();
     JsonStore::instance()->upsertBook(book);
+    m_shidianBooks.insert(book.url, book);
     for (Book &b : m_searchBooks) {
         if (b.url == book.url) b.inShelf = true;
     }
@@ -3851,7 +4131,7 @@ void AppController::addBookToShelf(const QString &url, const QString &origin)
         if (b.url == book.url) b.inShelf = true;
     }
     m_search.setInShelf(book.url, true);
-    m_explore.setBooks(m_exploreBooks);
+    m_explore.setInShelf(book.url, true);
     refreshShelf();
     setStatus(QStringLiteral("已加入书架：%1").arg(book.name));
 }
@@ -3889,6 +4169,8 @@ void AppController::openBookInternal(const QString &url, const QString &origin,
                 if (b.url == url) { book = b; break; }
             }
         }
+        if (book.url.isEmpty() && m_shidianBooks.contains(url))
+            book = m_shidianBooks.value(url);
     }
     if (book.url.isEmpty()) {
         setStatus(QStringLiteral("未找到该书籍"));
@@ -3942,6 +4224,11 @@ void AppController::openBookInternal(const QString &url, const QString &origin,
         } else {
             loadChapter(qBound(0, book.durChapterIndex, int(m_chaptersList.size()) - 1));
         }
+        return;
+    }
+
+    if (ShidianClient::isShidianOrigin(book.origin)) {
+        openShidianBook(book, bookGeneration);
         return;
     }
 
@@ -4005,6 +4292,99 @@ void AppController::openBookInternal(const QString &url, const QString &origin,
         }
         self->parseToc(book, data, bookGeneration);
     });
+}
+
+void AppController::openShidianBook(const Book &book, int bookGeneration)
+{
+    const QString bookId = ShidianClient::bookIdFromUrl(book.url);
+    // 目录优先用本地缓存秒开（同在线书源行为），网络刷新在后台进行
+    const QVector<Chapter> cachedToc = loadCachedToc(book);
+    if (!cachedToc.isEmpty()) {
+        m_chaptersList = cachedToc;
+        m_chapters.setChapters(cachedToc);
+        loadChapter(qBound(0, book.durChapterIndex, int(cachedToc.size()) - 1));
+    } else {
+        setBusy(true);
+        setStatus(QStringLiteral("加载目录中…"));
+    }
+    if (bookId.isEmpty() || !m_shidian) {
+        setStatus(QStringLiteral("识典古籍书籍地址无效"));
+        finishBookRequest(bookGeneration);
+        return;
+    }
+    QPointer<AppController> self(this);
+    m_shidian->fetchBookInfo(bookId, [self, book, bookGeneration](
+            const QJsonObject &data, const QString &error) {
+        if (!self || !self->isBookRequestCurrent(bookGeneration, book.url, book.origin))
+            return;
+        if (!error.isEmpty()) {
+            self->finishBookRequest(bookGeneration);
+            if (!self->m_chaptersList.isEmpty())
+                return;   // 已用缓存目录进入正文，后台刷新失败静默
+            const QVector<Chapter> cached = self->loadCachedToc(book);
+            if (!cached.isEmpty()) {
+                self->m_chaptersList = cached;
+                self->m_chapters.setChapters(cached);
+                self->setStatus(QStringLiteral("目录加载失败，已使用本地缓存（%1 章）")
+                                    .arg(cached.size()));
+                self->loadChapter(book.durChapterIndex);
+            } else {
+                self->setStatus(QStringLiteral("目录加载失败：") + error);
+                self->failChangeSourceIfPending(book.url,
+                    QStringLiteral("换源失败：目录加载失败（%1）").arg(error));
+            }
+            return;
+        }
+        self->parseShidianToc(book, data.value(QStringLiteral("bookInfo")).toObject(),
+                              bookGeneration);
+    });
+}
+
+void AppController::parseShidianToc(const Book &book, const QJsonObject &bookInfo,
+                                    int bookGeneration)
+{
+    if (!isBookRequestCurrent(bookGeneration, book.url, book.origin))
+        return;
+    Book updated = book;
+    ShidianClient::applyBookInfo(updated, bookInfo);
+    updated.origin = ShidianClient::origin();
+    updated.originName = ShidianClient::originName();
+    QVector<Chapter> chapters = ShidianClient::parseCatalog(bookInfo, updated);
+    if (!isBookRequestCurrent(bookGeneration, book.url, book.origin))
+        return;
+    if (chapters.isEmpty()) {
+        setStatus(QStringLiteral("目录为空或解析失败"));
+        failChangeSourceIfPending(book.url, QStringLiteral("换源失败：目录为空或解析失败"));
+        finishBookRequest(bookGeneration);
+        return;
+    }
+    updated.totalChapterNum = chapters.size();
+    updated.latestChapterTitle = chapters.last().title;
+    const bool hadChapters = (m_currentBook.url == book.url && !m_chaptersList.isEmpty());
+    m_chaptersList = chapters;
+    m_chapters.setChapters(chapters);
+    m_currentBook = updated;
+    m_currentBookName = updated.name;
+    m_shidianBooks.insert(updated.url, updated);
+    saveCachedToc(updated, chapters);
+    if (Book *p = JsonStore::instance()->findBook(book.url)) {
+        p->name = updated.name;
+        p->author = updated.author;
+        p->kind = updated.kind;
+        p->coverUrl = updated.coverUrl;
+        p->intro = updated.intro;
+        p->totalChapterNum = chapters.size();
+        p->latestChapterTitle = updated.latestChapterTitle;
+        JsonStore::instance()->saveBooks();
+    }
+    refreshShelf();
+    if (!hadChapters)
+        setStatus(QStringLiteral("目录共 %1 章").arg(chapters.size()));
+    int keep = qBound(0, book.durChapterIndex, int(chapters.size()) - 1);
+    if (m_currentBook.url == book.url && m_currentChapterIndex >= 0
+        && m_currentChapterIndex < chapters.size())
+        keep = m_currentChapterIndex;
+    loadChapter(keep);
 }
 
 void AppController::parseToc(const Book &book, const QByteArray &data, int bookGeneration)
@@ -4136,6 +4516,50 @@ void AppController::loadChapter(int index)
         finishBookRequest(bookGeneration); // harmless no-op unless busy was left by invalidated requests
         return;
     }
+    if (ShidianClient::isShidianOrigin(m_currentBook.origin)) {
+        if (!m_shidian) {
+            setStatus(QStringLiteral("识典古籍组件未初始化"));
+            finishChapterRequest(bookGeneration, bookUrl, origin, chapterUrl, chapterIndex);
+            return;
+        }
+        setBusy(true);
+        QPointer<AppController> self(this);
+        const Book bk = m_currentBook;
+        m_shidian->fetchChapterText(ShidianClient::bookIdFromUrl(bk.url), c.url,
+            [self, bk, c, bookGeneration, chapterIndex, chapterUrl](
+                    const QString &text, const QString &error) {
+            if (!self)
+                return;
+            if (!self->isChapterRequestCurrent(bookGeneration, bk.url, bk.origin,
+                                               chapterUrl, chapterIndex))
+                return;
+            if (!error.isEmpty()) {
+                self->setStatus(QStringLiteral("正文加载失败：") + error);
+                self->failChangeSourceIfPending(bk.url,
+                    QStringLiteral("换源失败：正文加载失败（%1）").arg(error));
+                self->finishChapterRequest(bookGeneration, bk.url, bk.origin,
+                                           chapterUrl, chapterIndex);
+                return;
+            }
+            if (text.trimmed().isEmpty()) {
+                self->setStatus(QStringLiteral("正文加载失败：本章内容为空"));
+                self->finishChapterRequest(bookGeneration, bk.url, bk.origin,
+                                           chapterUrl, chapterIndex);
+                return;
+            }
+            self->m_rawContent = text;
+            self->saveCachedContent(c, text);
+            self->m_currentContent = self->m_currentBook.type == 0
+                    ? self->applyContentRules(text, bk.origin)
+                    : text;
+            emit self->readerChanged();
+            self->maybeFinishChangeSourceSuccess();
+            self->prefetchChapters(chapterIndex, 3);
+            self->finishChapterRequest(bookGeneration, bk.url, bk.origin,
+                                       chapterUrl, chapterIndex);
+        });
+        return;
+    }
     BookSource source;
     for (const BookSource &s : JsonStore::instance()->sources()) {
         if (s.url() == m_currentBook.origin) { source = s; break; }
@@ -4228,6 +4652,21 @@ void AppController::prefetchChapters(int fromIndex, int count)
     m_prefetchQueue.clear();
     if (m_currentBook.origin == QStringLiteral("loc_book") || m_chaptersList.isEmpty())
         return;
+    if (ShidianClient::isShidianOrigin(m_currentBook.origin)) {
+        QVector<Chapter> todo;
+        for (int i = fromIndex + 1; i < m_chaptersList.size() && todo.size() < count; ++i) {
+            const Chapter &c = m_chaptersList.at(i);
+            if (c.isVolume || !loadCachedContent(c).isEmpty())
+                continue;
+            todo.append(c);
+        }
+        if (todo.isEmpty())
+            return;
+        m_prefetchQueue = todo;
+        m_prefetchBookUrl = m_currentBook.url;
+        prefetchNext();
+        return;
+    }
     BookSource source;
     for (const BookSource &s : JsonStore::instance()->sources()) {
         if (s.url() == m_currentBook.origin) { source = s; break; }
@@ -4253,6 +4692,27 @@ void AppController::prefetchNext()
 {
     if (m_prefetchQueue.isEmpty() || m_currentBook.url != m_prefetchBookUrl)
         return;
+    if (ShidianClient::isShidianOrigin(m_currentBook.origin)) {
+        const Chapter c = m_prefetchQueue.takeFirst();
+        if (!loadCachedContent(c).isEmpty()) {
+            prefetchNext();
+            return;
+        }
+        if (!m_shidian)
+            return;
+        QPointer<AppController> self(this);
+        const Book bk = m_currentBook;
+        const int token = m_prefetchToken;
+        m_shidian->fetchChapterText(ShidianClient::bookIdFromUrl(bk.url), c.url,
+            [self, bk, c, token](const QString &text, const QString &error) {
+            if (!self || self->m_prefetchToken != token || self->m_currentBook.url != bk.url)
+                return;
+            if (error.isEmpty() && !text.trimmed().isEmpty())
+                self->saveCachedContent(c, text);
+            self->prefetchNext();
+        });
+        return;
+    }
     const Chapter c = m_prefetchQueue.takeFirst();
     if (!loadCachedContent(c).isEmpty()) {
         prefetchNext();
@@ -4355,6 +4815,35 @@ void AppController::downloadNext()
         return;
     }
     const Chapter c = m_chaptersList.at(idx);
+    if (ShidianClient::isShidianOrigin(m_currentBook.origin)) {
+        if (!m_shidian) {
+            m_downloading = false;
+            emit downloadingChanged();
+            setStatus(QStringLiteral("识典古籍组件未初始化，缓存中断"));
+            return;
+        }
+        QPointer<AppController> self(this);
+        const Book bk = m_currentBook;
+        m_shidian->fetchChapterText(ShidianClient::bookIdFromUrl(bk.url), c.url,
+            [self, bk, c, idx, total](const QString &text, const QString &error) {
+            if (!self || !self->m_downloading)
+                return;
+            if (!error.isEmpty() || text.trimmed().isEmpty()) {
+                self->m_downloading = false;
+                emit self->downloadingChanged();
+                self->setStatus(QStringLiteral("缓存中断（第 %1/%2 章）：%3")
+                                    .arg(idx + 1).arg(total)
+                                    .arg(error.isEmpty() ? QStringLiteral("正文为空") : error));
+                return;
+            }
+            self->saveCachedContent(c, text);
+            self->m_downloadCursor = idx + 1;
+            self->setStatus(QStringLiteral("缓存中：%1/%2").arg(idx + 1).arg(total));
+            emit self->downloadProgress(idx + 1, total);
+            QTimer::singleShot(30, self, [self]() { self->downloadNext(); });
+        });
+        return;
+    }
     BookSource source;
     for (const BookSource &s : JsonStore::instance()->sources()) {
         if (s.url() == m_currentBook.origin) { source = s; break; }

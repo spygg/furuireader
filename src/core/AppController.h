@@ -2,6 +2,7 @@
 // QML 门面：所有页面只依赖本类暴露的模型 / 属性 / 方法。
 // 模式与 furuimusic 的 AppController 一致：同步状态 + 异步信号。
 #include <QAbstractListModel>
+#include <QHash>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -19,7 +20,7 @@ public:
     enum Roles {
         UrlRole = Qt::UserRole + 1, NameRole, AuthorRole, CoverRole, OriginRole,
         OriginNameRole, IntroRole, LatestRole, ProgressRole, ChapterCountRole,
-        ChapterIndexRole
+        ChapterIndexRole, DurChapterTitleRole, LatestTimeRole
     };
     Q_ENUM(Roles)
     explicit BookListModel(QObject *parent = nullptr);
@@ -103,6 +104,9 @@ public:
     // 分组筛选（对应 legado 书源分组）：空字符串 = 全部
     void setGroupFilter(const QString &group);
     QString groupFilter() const { return m_groupFilter; }
+    // 关键字搜索（对应 legado 顶部搜索框）：匹配名称/分组/URL，空字符串 = 不过滤
+    Q_INVOKABLE void setSearchFilter(const QString &text);
+    QString searchFilter() const { return m_searchFilter; }
     QStringList groups() const;
 
 signals:
@@ -111,9 +115,10 @@ signals:
 private:
     QVector<BookSource> filteredSources() const;
 
-    QVector<BookSource> m_allSources;   // 未经分组筛选的完整列表
-    QVector<BookSource> m_sources;      // 当前可见（可能按分组过滤）
+    QVector<BookSource> m_allSources;   // 未经筛选的完整列表
+    QVector<BookSource> m_sources;      // 当前可见（按分组 + 关键字过滤）
     QString m_groupFilter;
+    QString m_searchFilter;
 };
 
 class AppController : public QObject {
@@ -130,6 +135,10 @@ class AppController : public QObject {
     Q_PROPERTY(bool exploreLoading READ exploreLoading NOTIFY exploreChanged)
     Q_PROPERTY(bool exploreHasMore READ exploreHasMore NOTIFY exploreChanged)
     Q_PROPERTY(QString exploreMessage READ exploreMessage NOTIFY exploreChanged)
+    // 发现页（识典古籍）：推荐主题书单
+    Q_PROPERTY(QVariantList shidianRecommend READ shidianRecommend NOTIFY shidianChanged)
+    Q_PROPERTY(bool shidianLoading READ shidianLoading NOTIFY shidianChanged)
+    Q_PROPERTY(QString shidianMessage READ shidianMessage NOTIFY shidianChanged)
     // 书架视图与排序（对应 legado 书架布局/排序设置）
     Q_PROPERTY(QString shelfSort READ shelfSort WRITE setShelfSort NOTIFY shelfChanged)
     Q_PROPERTY(bool shelfGrid READ shelfGrid WRITE setShelfGrid NOTIFY shelfChanged)
@@ -177,6 +186,7 @@ class AppController : public QObject {
     Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY readerChanged)
     Q_PROPERTY(QString theme READ theme WRITE setTheme NOTIFY readerChanged)
     Q_PROPERTY(QStringList themes READ themes CONSTANT)
+    Q_PROPERTY(QStringList themeLabels READ themeLabels CONSTANT)
     Q_PROPERTY(QStringList searchHistory READ searchHistory NOTIFY searchHistoryChanged)
     Q_PROPERTY(QString dataDir READ dataDir CONSTANT)
     Q_PROPERTY(double lineHeight READ lineHeight WRITE setLineHeight NOTIFY readerChanged)
@@ -204,6 +214,9 @@ public:
     bool exploreLoading() const { return m_exploreLoading; }
     bool exploreHasMore() const { return m_exploreHasMore; }
     QString exploreMessage() const { return m_exploreMessage; }
+    QVariantList shidianRecommend() const { return m_shidianRecommend; }
+    bool shidianLoading() const { return m_shidianLoading; }
+    QString shidianMessage() const { return m_shidianMessage; }
     QString shelfSort() const { return m_shelfSort; }
     void setShelfSort(const QString &sort);
     bool shelfGrid() const { return m_shelfGrid; }
@@ -260,8 +273,11 @@ public:
     void setParagraphIndent(int value);
     int brightness() const { return m_brightness; }
     void setBrightness(int value);
-    QStringList themes() const { return {QStringLiteral("paper"), QStringLiteral("sepia"),
-                                         QStringLiteral("green"), QStringLiteral("dark")}; }
+    // legado defaultData/themeConfig.json 四套主题：默认 / 典雅蓝 / 黑白 / A屏黑
+    QStringList themes() const { return {QStringLiteral("default"), QStringLiteral("blue"),
+                                         QStringLiteral("black"), QStringLiteral("amoled")}; }
+    QStringList themeLabels() const { return {QStringLiteral("默认"), QStringLiteral("典雅蓝"),
+                                              QStringLiteral("黑白"), QStringLiteral("A屏黑")}; }
     QStringList searchHistory() const;
     QString dataDir() const;
 
@@ -331,6 +347,10 @@ public:
     Q_INVOKABLE void exploreMore();
     Q_INVOKABLE QVariantMap exploreBookAt(int row) const;
     Q_INVOKABLE void addExploreBookToShelf(int row);
+    // 识典古籍（发现页专用）：推荐书单 / 搜索 / 是否已在书架
+    Q_INVOKABLE void loadShidianRecommend(bool force = false);
+    Q_INVOKABLE void shidianSearch(const QString &keyword);
+    Q_INVOKABLE bool isBookOnShelf(const QString &url) const;
     // 搜索结果 / 发现结果统一的加入书架入口
     Q_INVOKABLE void addBookToShelf(const QString &url, const QString &origin);
     Q_INVOKABLE void openBook(const QString &url, const QString &origin = QString());
@@ -439,6 +459,7 @@ signals:
     void downloadingChanged();
     void exploreChanged();
     void exploreSourcesChanged();
+    void shidianChanged();
     void shelfChanged();
     void bookGroupsChanged();
     void sourceGroupsChanged();
@@ -467,6 +488,11 @@ private:
                           const QString &baseUrl, int page);
     // 解析书源 exploreUrl（文本 `标题::地址` 或 JSON 数组）为分类列表
     QVariantList parseExploreKinds(const BookSource &source) const;
+    // 识典古籍（发现页）：推荐解析 / 搜索分页 / 目录加载
+    void parseShidianRecommend(const QJsonObject &data);
+    void shidianSearchPage(int pageNum, int generation);
+    void openShidianBook(const Book &book, int bookGeneration);
+    void parseShidianToc(const Book &book, const QJsonObject &bookInfo, int bookGeneration);
     // 发现地址里的变量替换（page / source.*），不做百分号编码
     QString resolveExploreUrl(const BookSource &source, const QString &url, int page) const;
     void updateNextBook();
@@ -581,6 +607,16 @@ private:
 
     QVector<Book> m_searchBooks;
     QVector<Chapter> m_chaptersList;
+    class ShidianClient *m_shidian = nullptr;
+    QVariantList m_shidianRecommend;
+    bool m_shidianLoading = false;
+    bool m_shidianLoaded = false;
+    QString m_shidianMessage;
+    QHash<QString, Book> m_shidianBooks;
+    QString m_shidianSearchKey;
+    QString m_shidianSearchId;
+    int m_shidianSearchPage = 0;
+    int m_shidianSearchGeneration = 0;
     Book m_currentBook;
     QString m_currentBookName;
     QString m_currentChapterTitle;
@@ -595,7 +631,7 @@ private:
     double m_lineHeight = 1.7;
     int m_paragraphIndent = 0;
     int m_brightness = 100;
-    QString m_theme = QStringLiteral("paper");
+    QString m_theme = QStringLiteral("default");
     QString m_status;
     bool m_busy = false;
     QString m_sourceDebugText;
